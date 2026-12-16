@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SiteCam
+Comment=Site photos: full-resolution burst capture with noise averaging and tap-to-focus
+Exec=python3 @SITECAM@
+Icon=camera-photo
+Categories=Graphics;Photography;
+Terminal=false
+StartupNotify=true

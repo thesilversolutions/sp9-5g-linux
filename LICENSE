@@ -1,0 +1,49 @@
+Licences in this repository
+===========================
+
+This repository uses two licences. Which one applies depends on what a file is.
+
+1. Linux kernel patches: GPL-2.0-only
+   Everything under patches/ changes the Linux kernel, so it is under the GNU General Public License,
+   version 2 (GPL-2.0-only), the same as the kernel. Full text: LICENSES/GPL-2.0.txt.
+   Patches written by other people keep their authors and their Signed-off-by lines.
+
+2. Everything else: MIT
+   Build scripts, configuration files, tools, extras and the documentation are under
+   the MIT License. Full text: LICENSES/MIT.txt.
+   Copyright (c) 2025-2026 the sp9-5g-linux contributors
+
+Exceptions
+----------
+- A file with its own SPDX-License-Identifier line is under the licence it names. Today these are:
+    config/camera/simple/*.yaml            CC0-1.0 (libcamera tuning files). Full text: LICENSES/CC0-1.0.txt.
+    config/ucm2/Qualcomm/sc8280xp/*.conf   BSD-3-Clause (see "Third-party work" below)
+    config/iptsd/iptsd@.service,
+    config/iptsd/50-iptsd.rules            GPL-2.0-or-later (see "Third-party work" below)
+- Patch files for other projects are offered under the licence of the project they change:
+    config/camera/libcamera/*.patch        libcamera: each change is under the licence of the file it changes
+                                           (the SPDX line of that file; the library is mostly LGPL-2.1-or-later)
+    extras/howdy/howdy-libcamera.patch     Howdy (MIT)
+
+Third-party work
+----------------
+These files are based on, or copied from, other projects. Each names its origin in a header comment.
+- ALSA UCM configuration (config/ucm2/Qualcomm/sc8280xp/): based on alsa-ucm-conf's sc8280xp profile for the
+  Lenovo ThinkPad X13s (https://github.com/alsa-project/alsa-ucm-conf), BSD 3-Clause License,
+  Copyright (c) 2019, Advanced Linux Sound Architecture (ALSA) project. Full text: LICENSES/BSD-3-Clause.txt.
+  Our changes to these files are under the same licence.
+- iptsd service and udev rule (config/iptsd/): copied from iptsd (https://github.com/linux-surface/iptsd) with
+  the install path filled in; GPL-2.0-or-later, like iptsd. Full text: LICENSES/GPL-2.0.txt.
+- Howdy (extras/howdy/): libcamera_reader.py is a recorder for Howdy (https://github.com/boltgolt/howdy) that
+  howdy-libcamera.patch adds to Howdy's source; howdy-diag.py follows Howdy's compare.py. Howdy is under the
+  MIT License, Copyright (c) 2018 boltgolt; these files are offered under the same terms (the MIT text in
+  LICENSES/MIT.txt, with Howdy's copyright line).
+- libcamera (config/camera/libcamera/*.patch): changes to libcamera (https://libcamera.org/), see above.
+- Kernel patches by other authors (patches/): they keep their authors and Signed-off-by lines (patches/README.md
+  lists them, and says which one was adapted here). The ST VD55G0 driver imported by one of our patches keeps its own header and MODULE_AUTHORs.
+
+What is NOT here
+----------------
+No firmware and no Windows driver files are in this repository, and none may be added. Each user copies
+the firmware from their own Windows installation (extract-firmware.ps1). Those files belong to Microsoft
+and Qualcomm and are not covered by either licence above.

@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 16:46:55 +0000
+Subject: [PATCH] media: i2c: ov13858: device tree support
+
+The driver only ran on ACPI, where the firmware powers the sensor. On DT
+boards it now gets its supplies (dovdd, avdd, dvdd and an optional second
+analog supply avdd2), the reset GPIO and the clock, and handles power
+itself with runtime PM. Power-up follows the Surface Pro 9 5G's Windows
+sequence (supplies, clock, 1 ms, reset released, 10 ms). The chip ID is
+read with the sensor powered, and a probe that fails powers it off again.
+
+avdd2: the Surface Pro 9 5G rear module needs a second analog rail
+(Windows powers LDO9_C at 2.96 V). Without it the sensor streams, but
+about half of the pixel array stays black. Boards that do not describe
+it get a dummy regulator.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/i2c/ov13858.c | 97 ++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 95 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/i2c/ov13858.c b/drivers/media/i2c/ov13858.c
+index 09d58e8b1..2f244cc5f 100644
+--- a/drivers/media/i2c/ov13858.c
++++ b/drivers/media/i2c/ov13858.c
+@@ -3,6 +3,9 @@
+ 
+ #include <linux/acpi.h>
+ #include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/regulator/consumer.h>
+ #include <linux/i2c.h>
+ #include <linux/module.h>
+ #include <linux/pm_runtime.h>
+@@ -1028,9 +1031,20 @@ static const struct ov13858_mode supported_modes[] = {
+ 	}
+ };
+ 
++static const char * const ov13858_supply_names[] = {
++	"dovdd",	/* digital I/O, 1.8 V */
++	"avdd",		/* analog, 2.8 V */
++	"dvdd",		/* digital core, 1.2 V */
++	"avdd2",	/* second analog rail of the Surface Pro 9 module, 2.96 V (optional) */
++};
++
+ struct ov13858 {
+ 	struct device *dev;
+ 	struct clk *clk;
++	/* DT boards: the driver powers the sensor (on ACPI the firmware does) */
++	bool dt_power;
++	struct regulator_bulk_data supplies[ARRAY_SIZE(ov13858_supply_names)];
++	struct gpio_desc *reset;
+ 
+ 	struct v4l2_subdev sd;
+ 	struct media_pad pad;
+@@ -1655,6 +1669,50 @@ static void ov13858_free_controls(struct ov13858 *ov13858)
+ 	mutex_destroy(&ov13858->mutex);
+ }
+ 
++static int ov13858_power_on(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct ov13858 *ov13858 = to_ov13858(sd);
++	int ret;
++
++	if (!ov13858->dt_power)
++		return 0;
++
++	gpiod_set_value_cansleep(ov13858->reset, 1);
++	ret = regulator_bulk_enable(ARRAY_SIZE(ov13858->supplies), ov13858->supplies);
++	if (ret) {
++		dev_err(dev, "failed to enable regulators: %d\n", ret);
++		return ret;
++	}
++	ret = clk_prepare_enable(ov13858->clk);
++	if (ret) {
++		dev_err(dev, "failed to enable clock: %d\n", ret);
++		regulator_bulk_disable(ARRAY_SIZE(ov13858->supplies), ov13858->supplies);
++		return ret;
++	}
++	/* Windows' power-up sequence: 1 ms after the clock, release reset, then wait 10 ms */
++	usleep_range(1000, 2000);
++	gpiod_set_value_cansleep(ov13858->reset, 0);
++	usleep_range(10000, 12000);
++	return 0;
++}
++
++static int ov13858_power_off(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct ov13858 *ov13858 = to_ov13858(sd);
++
++	if (!ov13858->dt_power)
++		return 0;
++
++	gpiod_set_value_cansleep(ov13858->reset, 1);
++	clk_disable_unprepare(ov13858->clk);
++	regulator_bulk_disable(ARRAY_SIZE(ov13858->supplies), ov13858->supplies);
++	return 0;
++}
++
++static DEFINE_RUNTIME_DEV_PM_OPS(ov13858_pm_ops, ov13858_power_off, ov13858_power_on, NULL);
++
+ static int ov13858_probe(struct i2c_client *client)
+ {
+ 	struct ov13858 *ov13858;
+@@ -1678,22 +1736,43 @@ static int ov13858_probe(struct i2c_client *client)
+ 				     "external clock %lu is not supported\n",
+ 				     freq);
+ 
++	ov13858->dt_power = is_of_node(dev_fwnode(ov13858->dev));
++	if (ov13858->dt_power) {
++		unsigned int i;
++
++		for (i = 0; i < ARRAY_SIZE(ov13858_supply_names); i++)
++			ov13858->supplies[i].supply = ov13858_supply_names[i];
++		ret = devm_regulator_bulk_get(ov13858->dev, ARRAY_SIZE(ov13858->supplies),
++					      ov13858->supplies);
++		if (ret)
++			return dev_err_probe(ov13858->dev, ret, "failed to get regulators\n");
++		ov13858->reset = devm_gpiod_get_optional(ov13858->dev, "reset", GPIOD_OUT_HIGH);
++		if (IS_ERR(ov13858->reset))
++			return dev_err_probe(ov13858->dev, PTR_ERR(ov13858->reset),
++					     "failed to get reset GPIO\n");
++	}
++
+ 	/* Initialize subdev */
+ 	v4l2_i2c_subdev_init(&ov13858->sd, client, &ov13858_subdev_ops);
+ 
++	ret = ov13858_power_on(ov13858->dev);
++	if (ret)
++		return ret;
++
+ 	/* Check module identity */
+ 	ret = ov13858_identify_module(ov13858);
+ 	if (ret) {
+ 		dev_err(ov13858->dev, "failed to find sensor: %d\n", ret);
+-		return ret;
++		goto error_power_off;
+ 	}
++	dev_info(ov13858->dev, "OV13858 found (chip id 0x%06x)\n", OV13858_CHIP_ID);
+ 
+ 	/* Set default mode to max resolution */
+ 	ov13858->cur_mode = &supported_modes[0];
+ 
+ 	ret = ov13858_init_controls(ov13858);
+ 	if (ret)
+-		return ret;
++		goto error_power_off;
+ 
+ 	/* Initialize subdev */
+ 	ov13858->sd.internal_ops = &ov13858_internal_ops;
+@@ -1731,6 +1810,9 @@ static int ov13858_probe(struct i2c_client *client)
+ 	ov13858_free_controls(ov13858);
+ 	dev_err(ov13858->dev, "%s failed:%d\n", __func__, ret);
+ 
++error_power_off:
++	ov13858_power_off(ov13858->dev);
++
+ 	return ret;
+ }
+ 
+@@ -1744,6 +1826,9 @@ static void ov13858_remove(struct i2c_client *client)
+ 	ov13858_free_controls(ov13858);
+ 
+ 	pm_runtime_disable(ov13858->dev);
++	if (!pm_runtime_status_suspended(ov13858->dev))
++		ov13858_power_off(ov13858->dev);
++	pm_runtime_set_suspended(ov13858->dev);
+ }
+ 
+ static const struct i2c_device_id ov13858_id_table[] = {
+@@ -1762,10 +1847,18 @@ static const struct acpi_device_id ov13858_acpi_ids[] = {
+ MODULE_DEVICE_TABLE(acpi, ov13858_acpi_ids);
+ #endif
+ 
++static const struct of_device_id ov13858_of_match[] = {
++	{ .compatible = "ovti,ov13858" },
++	{ /* sentinel */ }
++};
++MODULE_DEVICE_TABLE(of, ov13858_of_match);
++
+ static struct i2c_driver ov13858_i2c_driver = {
+ 	.driver = {
+ 		.name = "ov13858",
+ 		.acpi_match_table = ACPI_PTR(ov13858_acpi_ids),
++		.of_match_table = ov13858_of_match,
++		.pm = pm_ptr(&ov13858_pm_ops),
+ 	},
+ 	.probe = ov13858_probe,
+ 	.remove = ov13858_remove,

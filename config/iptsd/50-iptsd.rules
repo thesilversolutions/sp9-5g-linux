@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# From iptsd (https://github.com/linux-surface/iptsd), etc/udev/50-iptsd.rules.in with @bindir@ = /usr/local/bin.
+# Under the licence of iptsd, the GNU GPL version 2 or (at your option) any later version (LICENSES/GPL-2.0.txt).
+SUBSYSTEM=="hidraw", ACTION=="add", TAG+="systemd", \
+	PROGRAM="/usr/local/bin/iptsd-check-device --quiet $env{DEVNAME}", \
+	PROGRAM="/bin/systemd-escape --path $env{DEVNAME}", \
+	ENV{SYSTEMD_WANTS}+="iptsd@$result.service"

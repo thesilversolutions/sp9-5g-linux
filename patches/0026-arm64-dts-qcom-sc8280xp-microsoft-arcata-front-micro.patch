@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Fri, 20 Nov 2026 18:00:00 +0000
+Subject: [PATCH] arm64: dts: qcom: sc8280xp-microsoft-arcata: front
+ microphones
+
+The two front microphones are DMIC0/DMIC1 on the VA macro (LPI gpio6
+clock, gpio7 data, one per clock edge). They need their bias supply
+from LDO2_C at 1.8 V, as on Windows (the audio resource file votes
+LDO2_C to 1.8 V and the codec settings say ExternalMicBiasNeeded=1);
+from vreg_s10b or vreg_l12c they read exact zeros. At 4.8 MHz DMIC1
+sits under a -16 dBFS noise floor, at 2.4 MHz both are clean.
+
+Also kept from the bring-up, not known to be needed: dmic3/dmic4 pin
+states for the VA macro, vreg_l12c always on, and a GPIO hog driving
+GPIOs 97, 98 and 106 high as the Windows audio device does.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ .../dts/qcom/sc8280xp-microsoft-arcata.dts    | 75 ++++++++++++++++++-
+ 1 file changed, 72 insertions(+), 3 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+index de7322df9..4cd8c937f 100644
+--- a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+@@ -477,11 +477,25 @@ vreg_l1c: ldo1 {
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
++		/*
++		 * Mic power: the Windows audio driver's resource file (ACDResources.bin) votes
++		 * LDO2_C to 1.8 V for an audio component, and its codec settings say ExternalMicBiasNeeded=1.
++		 */
++		vreg_l2c: ldo2 {
++			regulator-name = "vreg_l2c";
++			regulator-min-microvolt = <1800000>;
++			regulator-max-microvolt = <1800000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-always-on;
++		};
++
+ 		vreg_l12c: ldo12 {
+ 			regulator-name = "vreg_l12c";
+ 			regulator-min-microvolt = <1800000>;
+ 			regulator-max-microvolt = <1800000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			/* kept from the mic bring-up, not known to be needed: the VA macro never enables vdd-micb for DMICs */
++			regulator-always-on;
+ 		};
+ 
+ 		vreg_l13c: ldo13 {
+@@ -1000,12 +1014,22 @@ &usb_1_qmpphy_out {
+ };
+ 
+ &vamacro {
+-	pinctrl-0 = <&dmic01_default>, <&dmic23_default>;
++	/*
++	 * Kept from the mic bring-up, not known to be needed: besides the X13s wiring (LPI dmic1/dmic2)
++	 * the VA macro also gets the SoC's dmic3 (gpio12/13) and dmic4 (gpio17/18) pins, from when the
++	 * front mics read exact zeros and DMIC4-7 were tried.
++	 */
++	pinctrl-0 = <&dmic01_default>, <&dmic23_default>, <&dmic45_default>, <&dmic67_default>;
+ 	pinctrl-names = "default";
+ 
+-	vdd-micb-supply = <&vreg_s10b>;
++	/*
++	 * The two front mics are DMIC0/DMIC1 (LPI gpio6 clock, gpio7 data, one per clock edge), powered
++	 * from LDO2_C as on Windows (on vreg_s10b or vreg_l12c they read exact zeros).
++	 */
++	vdd-micb-supply = <&vreg_l2c>;
+ 
+-	qcom,dmic-sample-rate = <4800000>;
++	/* At 4.8 MHz DMIC1 (falling edge) sits under a -16 dBFS noise floor; at 2.4 MHz both are clean. */
++	qcom,dmic-sample-rate = <2400000>;
+ 
+ 	status = "okay";
+ };
+@@ -1022,6 +1046,38 @@ &xo_board_clk {
+ 
+ &lpass_tlmm {
+ 	status = "okay";
++
++	dmic45_default: dmic45-default-state {
++		clk-pins {
++			pins = "gpio12";
++			function = "dmic3_clk";
++			drive-strength = <8>;
++			output-high;
++		};
++
++		data-pins {
++			pins = "gpio13";
++			function = "dmic3_data";
++			drive-strength = <8>;
++			input-enable;
++		};
++	};
++
++	dmic67_default: dmic67-default-state {
++		clk-pins {
++			pins = "gpio17";
++			function = "dmic4_clk";
++			drive-strength = <8>;
++			output-high;
++		};
++
++		data-pins {
++			pins = "gpio18";
++			function = "dmic4_data";
++			drive-strength = <8>;
++			input-enable;
++		};
++	};
+ };
+ 
+ &pmc8280_1_gpios {
+@@ -1069,6 +1125,19 @@ hastings_reg_en: hastings-reg-en-state {
+ };
+ 
+ &tlmm {
++	/*
++	 * Not known to be needed: the Windows audio device (DSDT \_SB.ADSP.ADCM.AUCD) claims GPIOs 106, 178,
++	 * 179, 97 and 98 as outputs (16 mA). 178/179 are the WSA883x SD_N; 97, 98 and 106 are otherwise
++	 * undriven here (inputs, pulled down); they were candidates for the microphones' power/enable while
++	 * the DMICs read exact zeros. Driven high as Windows does when audio is enabled.
++	 */
++	audio-en-hog {
++		gpio-hog;
++		gpios = <97 GPIO_ACTIVE_HIGH>, <98 GPIO_ACTIVE_HIGH>, <106 GPIO_ACTIVE_HIGH>;
++		output-high;
++		line-name = "audio-en";
++	};
++
+ 	bt_default: bt-default-state {
+ 		hstp-bt-en-pins {
+ 			pins = "gpio133";

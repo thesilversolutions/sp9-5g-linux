@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 23:28:09 +0000
+Subject: [PATCH] media: qcom: camss: sync the CPU cache for DMABUF capture
+ buffers at dequeue
+
+CAMSS capture buffers are ordinary cached pages (vb2-dma-sg) and the
+device is not DMA-coherent. For MMAP/USERPTR queues vb2 invalidates the
+CPU cache when a buffer completes; for DMABUF queues it leaves that to
+the dma-buf user (DMA_BUF_IOCTL_SYNC).
+
+libcamera queues unconverted streams as DMABUF, and cam, its V4L2
+compatibility layer and PipeWire clients map the buffers without that
+ioctl. They then read stale cache lines in 64-byte blocks: zeros from
+the page allocation, or an older frame. On the Surface Pro 9 5G IR
+camera (raw R8, no software ISP) this looked like lost lines on about
+half of the stream starts.
+
+Sync in buf_finish (process context, at dequeue) so every reader gets
+the frame the hardware wrote.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ .../media/platform/qcom/camss/camss-video.c   | 26 +++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-video.c b/drivers/media/platform/qcom/camss/camss-video.c
+index 0852eb6f1..d7d502b97 100644
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -7,6 +7,7 @@
+  * Copyright (c) 2013-2015, The Linux Foundation. All rights reserved.
+  * Copyright (C) 2015-2018 Linaro Ltd.
+  */
++#include <linux/dma-mapping.h>
+ #include <linux/slab.h>
+ #include <media/media-entity.h>
+ #include <media/v4l2-dev.h>
+@@ -206,6 +207,30 @@ static void video_buf_queue(struct vb2_buffer *vb)
+ 	video->ops->queue_buffer(video, buffer);
+ }
+ 
++/*
++ * Capture buffers are ordinary cached pages (vb2-dma-sg) written by the VFE, and CAMSS is not
++ * DMA-coherent. For V4L2_MEMORY_MMAP/USERPTR vb2 invalidates the CPU cache when a buffer completes,
++ * but for V4L2_MEMORY_DMABUF it leaves that to the dma-buf user (DMA_BUF_IOCTL_SYNC). libcamera queues
++ * unconverted streams as DMABUF and several readers (cam, the V4L2 compatibility layer, PipeWire
++ * clients) map the buffer without that ioctl: they then see stale cache lines (zeros from the page
++ * allocation or an older frame) in 64-byte blocks. Sync here, in process context at dequeue time, so
++ * that every reader gets the frame the hardware wrote.
++ */
++static void video_buf_finish(struct vb2_buffer *vb)
++{
++	struct sg_table *sgt;
++	unsigned int i;
++
++	if (vb->vb2_queue->memory != VB2_MEMORY_DMABUF)
++		return;
++
++	for (i = 0; i < vb->num_planes; i++) {
++		sgt = vb2_dma_sg_plane_desc(vb, i);
++		if (sgt)
++			dma_sync_sgtable_for_cpu(vb->vb2_queue->dev, sgt, DMA_FROM_DEVICE);
++	}
++}
++
+ static int video_check_format(struct camss_video *video)
+ {
+ 	struct v4l2_pix_format_mplane *pix = &video->active_fmt.fmt.pix_mp;
+@@ -345,6 +370,7 @@ static const struct vb2_ops msm_video_vb2_q_ops = {
+ 	.buf_init        = video_buf_init,
+ 	.buf_prepare     = video_buf_prepare,
+ 	.buf_queue       = video_buf_queue,
++	.buf_finish      = video_buf_finish,
+ 	.prepare_streaming = video_prepare_streaming,
+ 	.start_streaming = video_start_streaming,
+ 	.stop_streaming  = video_stop_streaming,

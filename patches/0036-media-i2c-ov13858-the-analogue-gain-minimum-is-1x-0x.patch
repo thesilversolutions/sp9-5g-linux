@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 18:51:53 +0000
+Subject: [PATCH] media: i2c: ov13858: the analogue gain minimum is 1x (0x80)
+
+Codes below 0x80 do not lower the analogue gain any further, but the
+control advertised a minimum of 0. libcamera's AGC then drove the gain
+below 1x in bright light, saw no change, and kept the exposure at about
+15 ms in daylight (overexposed, clipped highlights turning cyan or
+magenta). Advertise the real 1x minimum.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/i2c/ov13858.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/ov13858.c b/drivers/media/i2c/ov13858.c
+index 0f8d6a42b..0d49b5afa 100644
+--- a/drivers/media/i2c/ov13858.c
++++ b/drivers/media/i2c/ov13858.c
+@@ -65,7 +65,7 @@
+ 
+ /* Analog gain control */
+ #define OV13858_REG_ANALOG_GAIN		0x3508
+-#define OV13858_ANA_GAIN_MIN		0
++#define OV13858_ANA_GAIN_MIN		0x80	/* 1x: codes below 0x80 do not lower the gain */
+ #define OV13858_ANA_GAIN_MAX		0x7c0	/* 15.5x; the sensor uses 11 bits, higher codes wrap */
+ #define OV13858_ANA_GAIN_STEP		1
+ #define OV13858_ANA_GAIN_DEFAULT	0x80

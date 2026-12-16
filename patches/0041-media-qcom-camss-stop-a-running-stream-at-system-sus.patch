@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 16:45:48 +0000
+Subject: [PATCH] media: qcom: camss: stop a running stream at system suspend
+
+A pipeline left streaming across system suspend loses its hardware state
+in the power collapse (CX/MMCX) while the driver still believes it is
+running: the stream delivers no more frames after resume, and later
+streams on any camera deliver none either until reboot.
+
+Add a .prepare callback (devices are still functional, userspace is
+frozen) that stops every streaming video node: stop the subdevs, release
+the pipeline power and put the vb2 queue in the error state, so that
+userspace gets -EIO and restarts the stream through the normal power-up
+path. stop_streaming/unprepare_streaming skip the hardware steps for a
+queue stopped this way.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ .../media/platform/qcom/camss/camss-video.c   | 40 +++++++++++++++++++
+ .../media/platform/qcom/camss/camss-video.h   |  3 ++
+ drivers/media/platform/qcom/camss/camss.c     | 13 ++++++
+ 3 files changed, 56 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-video.c b/drivers/media/platform/qcom/camss/camss-video.c
+index d7d502b97..c6a08abc7 100644
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -331,6 +331,12 @@ static void video_stop_streaming(struct vb2_queue *q)
+ 	struct v4l2_subdev *subdev;
+ 	int ret;
+ 
++	if (video->stopped_for_sleep) {
++		/* the pipeline was already stopped at system suspend */
++		video->ops->flush_buffers(video, VB2_BUF_STATE_ERROR);
++		return;
++	}
++
+ 	entity = &vdev->entity;
+ 	while (1) {
+ 		pad = &entity->pads[0];
+@@ -362,9 +368,43 @@ static void video_unprepare_streaming(struct vb2_queue *q)
+ 	struct camss_video *video = vb2_get_drv_priv(q);
+ 	struct video_device *vdev = &video->vdev;
+ 
++	if (video->stopped_for_sleep) {
++		/* power was already released at system suspend */
++		video->stopped_for_sleep = false;
++		return;
++	}
++
+ 	v4l2_pipeline_pm_put(&vdev->entity);
+ }
+ 
++/*
++ * System sleep: a pipeline left streaming loses its hardware state in the
++ * power collapse while the driver still believes it is running, and then
++ * neither this stream nor later ones deliver frames until reboot. Stop it
++ * before the devices suspend (from the camss .prepare callback, when the
++ * sensors are still reachable): stop the subdevs, release the pipeline power
++ * and put the queue in the error state, so that userspace gets -EIO and
++ * restarts the stream from scratch.
++ */
++void msm_video_suspend(struct camss_video *video)
++{
++	struct vb2_queue *q = &video->vb2_q;
++
++	if (!video->camss)
++		return;
++
++	mutex_lock(&video->q_lock);
++	if (vb2_is_streaming(q) && !video->stopped_for_sleep) {
++		dev_info(video->camss->dev, "%s: streaming at system suspend, stopping it\n",
++			 video_device_node_name(&video->vdev));
++		video_stop_streaming(q);
++		video_unprepare_streaming(q);
++		video->stopped_for_sleep = true;
++		vb2_queue_error(q);
++	}
++	mutex_unlock(&video->q_lock);
++}
++
+ static const struct vb2_ops msm_video_vb2_q_ops = {
+ 	.queue_setup     = video_queue_setup,
+ 	.buf_init        = video_buf_init,
+diff --git a/drivers/media/platform/qcom/camss/camss-video.h b/drivers/media/platform/qcom/camss/camss-video.h
+index d3e56e240..63ca308dc 100644
+--- a/drivers/media/platform/qcom/camss/camss-video.h
++++ b/drivers/media/platform/qcom/camss/camss-video.h
+@@ -48,6 +48,7 @@ struct camss_video {
+ 	unsigned int line_based;
+ 	const struct camss_format_info *formats;
+ 	unsigned int nformats;
++	bool stopped_for_sleep;	/* pipeline stopped by msm_video_suspend() */
+ };
+ 
+ int msm_video_register(struct camss_video *video, struct v4l2_device *v4l2_dev,
+@@ -55,4 +56,6 @@ int msm_video_register(struct camss_video *video, struct v4l2_device *v4l2_dev,
+ 
+ void msm_video_unregister(struct camss_video *video);
+ 
++void msm_video_suspend(struct camss_video *video);
++
+ #endif /* QC_MSM_CAMSS_VIDEO_H */
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+index 414cc4577..a4dfd595b 100644
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -5815,7 +5815,20 @@ static int __maybe_unused camss_runtime_resume(struct device *dev)
+ 	return 0;
+ }
+ 
++static int __maybe_unused camss_pm_prepare(struct device *dev)
++{
++	struct camss *camss = dev_get_drvdata(dev);
++	unsigned int i, j;
++
++	for (i = 0; i < camss->res->vfe_num; i++)
++		for (j = 0; j < camss->vfe[i].res->line_num; j++)
++			msm_video_suspend(&camss->vfe[i].line[j].video_out);
++
++	return 0;
++}
++
+ static const struct dev_pm_ops camss_pm_ops = {
++	.prepare = pm_sleep_ptr(camss_pm_prepare),
+ 	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
+ 				pm_runtime_force_resume)
+ 	SET_RUNTIME_PM_OPS(camss_runtime_suspend, camss_runtime_resume, NULL)

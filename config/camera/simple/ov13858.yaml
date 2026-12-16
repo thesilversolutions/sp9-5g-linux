@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: CC0-1.0
+# arcata (Surface Pro 9 5G) rear ov13858 tuning for the libcamera 0.7 soft ISP (simple pipeline).
+# Colour correction matrices from the Surface Windows camera tuning for this module
+# (com.surface.tuned.rfc_ov13858.bin, mod_cc13 CCT data, first set). Windows' CCT ranges: up to 2500 K,
+# 2650-3400 K, 3600-4300 K, 4900-9000 K -> ct 2500 / 3000 / 4000 / 6500 here. Only the matrices (numbers) are
+# used; no Windows file is shipped. Rear and front now look close on the same scene.
+# Brightness: the rear runs with sensor digital gain 3x (71-arcata-camera.rules), since libcamera never sets it.
+# Install: /usr/share/libcamera/ipa/simple/ (config/camera/install-arcata-camera.sh). Test without installing:
+#   LIBCAMERA_IPA_CONFIG_PATH=<repo>/config/camera cam -c <n> ...
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096   # fixed 64 @ 10 bit; auto read ~9 DN low at high gain -> lifted, cyan shadows
+  - Awb:
+  - Ccm:
+      ccms:
+        - ct: 2500
+          ccm: [ 1.841, -1.065,  0.223,
+                -0.418,  1.601, -0.184,
+                -0.330, -1.774,  3.104 ]
+        - ct: 3000
+          ccm: [ 1.860, -1.089,  0.228,
+                -0.427,  1.615, -0.188,
+                -0.381, -1.814,  3.194 ]
+        - ct: 4000
+          ccm: [ 2.239, -1.269,  0.031,
+                -0.204,  1.768, -0.564,
+                -0.033, -1.154,  2.186 ]
+        - ct: 6500
+          ccm: [ 2.101, -1.326,  0.225,
+                -0.237,  1.705, -0.468,
+                 0.020, -0.941,  1.921 ]
+  - Adjust:
+  - Agc:
+...

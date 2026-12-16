@@ -1,0 +1,22 @@
+#!/bin/sh
+# Sustained-load profile comparison. arcata-power-bench's 11 s job is too short: the gauge's
+# power_now is a slow average, so it read ~idle power during the job. Here each profile runs the xz job back to back
+# for DUR seconds; energy comes from energy_now (10 mWh steps, ~2 % at these loads) read before/after.
+# Prints jobs done, average W and J per job. Run unplugged, hands off, screen on.
+# Usage: arcata-power-bench-load [profiles...]   (default: balanced power-saver balanced power-saver)
+DUR=${DUR:-240}
+BAT=/sys/class/power_supply/qcom-battmgr-bat
+DATA=${TMPDIR:-/tmp}/arcata-bench.tar
+[ -s $DATA ] || tar cf - /usr/lib 2>/dev/null | head -c 200000000 > $DATA
+[ "$(cat $BAT/status)" = Discharging ] || echo "WARNING: not on battery"
+for prof in ${*:-balanced power-saver balanced power-saver}; do
+	powerprofilesctl set $prof; sleep 30	# settle (also lets the gauge catch up)
+	e0=$(cat $BAT/energy_now); t0=$(date +%s); n=0
+	while [ $(( $(date +%s) - t0 )) -lt $DUR ]; do
+		xz -T8 -6 -c $DATA > /dev/null; n=$((n + 1))
+	done
+	t1=$(date +%s); e1=$(cat $BAT/energy_now)
+	awk -v p=$prof -v n=$n -v t=$((t1 - t0)) -v e=$((e0 - e1)) -v f="$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)" \
+		'BEGIN { j = e * 3.6 / 1000; printf "%-12s %d jobs in %d s, %.0f J -> %.2f W avg, %.0f J/job (zone0 %.0f C)\n",
+			p, n, t, j, j / t, (n ? j / n : 0), f / 1000 }'
+done

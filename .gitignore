@@ -1,0 +1,14 @@
+# build tree, VM disks, images, packages, downloads (the build scripts use these under the repo root, mounted at /work)
+/linux/
+/vm/
+/out/
+/cache/
+*.img
+*.img.xz
+*.raw
+*.deb
+*.qcow2
+__pycache__/
+# never commit firmware extracted from Windows (extract-firmware.ps1 output) or other personal files
+/firmware/
+/private/

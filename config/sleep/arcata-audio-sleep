@@ -1,0 +1,56 @@
+#!/bin/sh
+# arcata-audio-sleep off|restore (installed to /usr/local/sbin/, run by arcata-audio-sleep.service).
+# An open audio PCM (browser tab, event sound, OSK click) keeps the ADSP awake through s2idle -> no CX collapse for the
+# whole sleep (seen several times, once a 68 min sleep with cx 0). PipeWire's node Suspend command is ignored while a
+# stream runs; switching the sound card's profile to "off" closes every PCM within ~50-150 ms and the streams survive
+# (they continue when the profile comes back). save:false, so a crash in sleep can never store "off" as the user's
+# profile. Runs from a unit ordered Before=sleep.target: systemd-sleep freezes user.slice BEFORE the system-sleep
+# hooks run, so a hook cannot talk to PipeWire (pw-cli times out, the card stays on, cx 0).
+RUN=/run/arcata-sleep
+CARD=alsa_card.platform-sound
+mkdir -p $RUN
+
+pcm_open() {	# same format as the sleep hook: "pcm1p=RUNNING pcm2c=PREPARED" or "none"
+	awk 'FNR == 1 && $1 == "state:" { split(FILENAME, p, "/"); printf "%s%s=%s", (n++ ? " " : ""), p[5], $2 }
+		END { if (!n) printf "none" }' /proc/asound/card*/pcm*/sub*/status 2>/dev/null
+}
+
+pw_as() {	# pw_as <uid> <pw-cli args...> (timeout: never stall a suspend)
+	u=$1; shift
+	timeout 3 runuser -u "$(id -nu "$u")" -- env XDG_RUNTIME_DIR=/run/user/$u pw-cli "$@" 2>/dev/null
+}
+
+case "$1" in
+off)
+	# a leftover list means an earlier restore never ran: put those profiles back first
+	[ -s $RUN/audio-off ] && "$0" restore
+	: > $RUN/audio-off; rm -f $RUN/audio-note
+	before=$(pcm_open)
+	[ "$before" = none ] && exit 0
+	for sock in /run/user/*/pipewire-0; do
+		[ -S "$sock" ] || continue
+		uid=$(basename "$(dirname "$sock")")
+		idx=$(pw_as "$uid" e $CARD Profile | awk '/Profile:index/ { getline; print $2; exit }')
+		[ -n "$idx" ] && [ "$idx" != 0 ] || continue
+		pw_as "$uid" s $CARD Profile "{ index: 0, save: false }" > /dev/null && echo "$uid $idx" >> $RUN/audio-off
+	done
+	i=0	# wait up to 1 s for the PCMs to close
+	while [ $i -lt 10 ] && [ "$(pcm_open)" != none ]; do sleep 0.1; i=$((i + 1)); done
+	# Closing the PCMs 1.5 s before suspend still gave cx 0. So give the audio path time to power
+	# down after the close (ASoC keeps DAPM paths up for pmdown_time, 5 s by default) before letting the suspend go on.
+	[ -s $RUN/audio-off ] && sleep ${SETTLE:-6}
+	echo "$before -> card off ($(wc -l < $RUN/audio-off) user(s), settle ${SETTLE:-6} s)," > $RUN/audio-note	# picked up by the sleep log line
+	echo "arcata-audio-sleep: $before -> card off for $(wc -l < $RUN/audio-off) user(s), now $(pcm_open)"
+	;;
+restore)
+	if [ -s $RUN/audio-off ]; then
+		while read -r uid idx; do
+			pw_as "$uid" s $CARD Profile "{ index: $idx, save: false }" > /dev/null &&
+				echo "arcata-audio-sleep: uid $uid card profile $idx restored"
+		done < $RUN/audio-off
+	fi
+	rm -f $RUN/audio-off $RUN/audio-note
+	;;
+*)	echo "usage: $0 off|restore"; exit 1 ;;
+esac
+exit 0

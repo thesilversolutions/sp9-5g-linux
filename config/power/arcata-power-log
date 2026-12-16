@@ -1,0 +1,31 @@
+#!/bin/sh
+# arcata awake power log (timer every 5 min): one line per sample to /var/log/arcata-power/power.log:
+#   <epoch> <iso time> <profile> <battery status> <energy_now uWh> <power_now uW> <brightness %> <load1>
+#   <LMh-limited kHz little> <big> <dcvsh irqs little> <big> <max cpu temp C> <adsp sleep count> <adsp awake|asleep>   (after some event the
+#   CPUs got stuck at 0.9/1.17 GHz with dcvsh IRQs firing - these columns show when it starts)
+# "arcata-power-log report" sums the awake, discharging intervals per profile and day (gaps > 7 min = sleep or
+# off, skipped; sleeps are in /var/log/arcata-sleep/sleep.log). Read-only sysfs, nothing at suspend/resume.
+LOG=/var/log/arcata-power/power.log
+B=/sys/class/power_supply/qcom-battmgr-bat
+if [ "$1" = report ]; then
+	awk '{ if (prev && $1 - pt <= 420 && $4 == "Discharging" && ps == "Discharging" && $3 == pp && pe >= $5) {
+			k = substr($2, 1, 10) " " $3; t[k] += $1 - pt; e[k] += pe - $5 }
+		pt = $1; pe = $5; ps = $4; pp = $3; prev = 1 }
+	END { for (k in t) printf "%s  awake %5.1f h  %6.2f Wh  avg %.2f W\n", k, t[k] / 3600, e[k] / 1e6,
+			e[k] / 1e6 / (t[k] / 3600) }' $LOG | sort
+	exit 0
+fi
+mkdir -p ${LOG%/*}
+bl=$(ls -d /sys/class/backlight/* 2>/dev/null | head -1)
+br=$([ -n "$bl" ] && echo $(( $(cat $bl/brightness) * 100 / $(cat $bl/max_brightness) )) || echo -)
+C=/sys/devices/system/cpu/cpufreq
+irqs=$(awk '/dcvsh-irq-0/ { l = 0; for (i = 2; i <= 9; i++) l += $i } /dcvsh-irq-4/ { b = 0; for (i = 2; i <= 9; i++) b += $i }
+	END { print l + 0, b + 0 }' /proc/interrupts)
+# ADSP sleep: "<count> <awake|asleep>" from qcom_stats (the ADSP was seen to stop sleeping at the charge taper)
+adsp=$(awk '/^Count:/ { c = $2 } /^Last Entered/ { e = $4 } /^Last Exited/ { x = $4 }
+	END { print c + 0, (x > e ? "awake" : "asleep") }' /sys/kernel/debug/qcom_stats/adsp 2>/dev/null || echo "- -")
+tmax=$(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1)
+p=$(cat $B/power_now); echo "$(date +%s) $(date -Is) $(powerprofilesctl get 2>/dev/null || echo -) $(cat $B/status)" \
+	"$(cat $B/energy_now) ${p#-} $br $(cut -d' ' -f1 /proc/loadavg)" \
+	"$(cat $C/policy0/cpuinfo_cur_freq 2>/dev/null || echo -) $(cat $C/policy4/cpuinfo_cur_freq 2>/dev/null || echo -)" \
+	"$irqs $((${tmax:-0} / 1000)) $adsp" >> $LOG

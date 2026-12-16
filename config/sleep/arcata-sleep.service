@@ -1,0 +1,6 @@
+[Unit]
+Description=Arcata: deep-sleep setup (force gcc/gpucc sync_state, wakeups off, modem off)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/arcata-sleep-setup

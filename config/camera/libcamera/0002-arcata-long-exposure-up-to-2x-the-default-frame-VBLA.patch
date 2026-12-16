@@ -1,0 +1,95 @@
+From bd44a578681fbd2264380f0191f8c8c4434782ad Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 19:38:52 +0000
+Subject: [PATCH 2/2] arcata: long exposure up to 2x the default frame (VBLANK
+ via delayed controls)
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ src/ipa/simple/ipa_context.h             |  2 ++
+ src/ipa/simple/soft_simple.cpp           | 26 ++++++++++++++++++++++++
+ src/libcamera/pipeline/simple/simple.cpp |  3 +++
+ 3 files changed, 31 insertions(+)
+
+diff --git a/src/ipa/simple/ipa_context.h b/src/ipa/simple/ipa_context.h
+index 34f7403..27bc8dc 100644
+--- a/src/ipa/simple/ipa_context.h
++++ b/src/ipa/simple/ipa_context.h
+@@ -28,6 +28,8 @@ struct IPASessionConfiguration {
+ 	struct {
+ 		int32_t exposureMin, exposureMax;
+ 		double againMin, againMax, again10, againMinStep;
++		/* arcata: frame-length extension (VBLANK) for long exposures; vblankDef < 0 = sensor has none */
++		int32_t vblankDef = -1, vblankMax = 0, exposureMaxDef = 0;
+ 		utils::Duration lineDuration;
+ 	} agc;
+ 	struct {
+diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
+index 54df912..dceac50 100644
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <chrono>
++#include <algorithm>
+ #include <stdint.h>
+ #include <sys/mman.h>
+ 
+@@ -220,6 +221,25 @@ int IPASoftSimple::configure(const IPAConfigInfo &configInfo)
+ 		context_.configuration.agc.exposureMin = 1;
+ 	}
+ 
++	/*
++	 * arcata: allow exposures up to twice the default frame's maximum (e.g. 30 -> 15 fps,
++	 * ~1/15 s) by lengthening the frame (VBLANK). The AGC raises exposure before gain, so in
++	 * dim light this halves the gain (noise); in good light the frame returns to default.
++	 * The sensor's exposure limit moves line for line with VBLANK.
++	 */
++	const auto vblankIt = sensorInfoMap_.find(V4L2_CID_VBLANK);
++	if (vblankIt != sensorInfoMap_.end()) {
++		auto &agc = context_.configuration.agc;
++		agc.vblankDef = vblankIt->second.def().get<int32_t>();
++		agc.vblankMax = vblankIt->second.max().get<int32_t>();
++		agc.exposureMaxDef = agc.exposureMax;
++		agc.exposureMax = std::min(agc.exposureMaxDef * 2,
++					   agc.exposureMaxDef + (agc.vblankMax - agc.vblankDef));
++		LOG(IPASoft, Info) << "Long exposure: up to " << agc.exposureMax
++				   << " lines (default frame " << agc.exposureMaxDef
++				   << "), vblank " << agc.vblankDef << "-" << agc.vblankMax;
++	}
++
+ 	int32_t againMin = gainInfo.min().get<int32_t>();
+ 	int32_t againMax = gainInfo.max().get<int32_t>();
+ 	int32_t againDef = gainInfo.def().get<int32_t>();
+@@ -326,6 +346,12 @@ void IPASoftSimple::processStats(const uint32_t frame,
+ 	ctrls.set(V4L2_CID_ANALOGUE_GAIN,
+ 		  static_cast<int32_t>(camHelper_ ? camHelper_->gainCode(againNew) : againNew));
+ 
++	const auto &agc = context_.configuration.agc;
++	if (agc.vblankDef >= 0) {
++		int32_t vblank = agc.vblankDef + frameContext.sensor.exposure - agc.exposureMaxDef;
++		ctrls.set(V4L2_CID_VBLANK, std::clamp(vblank, agc.vblankDef, agc.vblankMax));
++	}
++
+ 	setSensorControls.emit(ctrls);
+ }
+ 
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index 4a0b9f5..c3c6778 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -570,6 +570,9 @@ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
+ 		{ V4L2_CID_ANALOGUE_GAIN, { delays.gainDelay, false } },
+ 		{ V4L2_CID_EXPOSURE, { delays.exposureDelay, false } },
+ 	};
++	/* arcata: the IPA lengthens the frame for long exposures; VBLANK must land before EXPOSURE */
++	if (sensor_->controls().count(V4L2_CID_VBLANK))
++		params[V4L2_CID_VBLANK] = { delays.vblankDelay, true };
+ 	delayedCtrls_ = std::make_unique<DelayedControls>(sensor_->device(), params);
+ 
+ 	LOG(SimplePipeline, Debug)
+-- 
+2.55.0
+

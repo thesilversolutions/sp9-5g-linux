@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Fri, 6 Nov 2026 01:31:01 +0000
+Subject: [PATCH] platform/surface: aggregator: make the system-suspend EC
+ notifications selectable
+
+surface_aggregator.pm_notif (runtime writable) selects which EC
+notifications the system-suspend path sends: 1 display-off (prepare),
+2 D0-exit (suspend), 4 EC wakeup IRQ, 8 D0-entry (resume), 16 display-on
+(complete). 31 is the upstream behaviour.
+
+On the Surface Pro 9 5G the D0-exit notification makes the EC reset the
+SoC on a suspend soon after boot or resume. The default is 29, which
+leaves out D0-exit only.
+
+The default applies to every device this driver binds to. Before this
+goes upstream it should become a per-device quirk, with 31 for the
+others.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/platform/surface/aggregator/core.c | 51 +++++++++++++++++-----
+ 1 file changed, 40 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/platform/surface/aggregator/core.c b/drivers/platform/surface/aggregator/core.c
+index 43d5988fb..2f87b19bb 100644
+--- a/drivers/platform/surface/aggregator/core.c
++++ b/drivers/platform/surface/aggregator/core.c
+@@ -410,11 +410,30 @@ static void ssam_serial_hub_shutdown(struct serdev_device *serdev)
+ 
+ #ifdef CONFIG_PM_SLEEP
+ 
++/*
++ * Which EC notifications and steps the system-suspend path sends (suspend/resume and prepare/complete
++ * only; hibernation, shutdown and remove are not affected). Bits: 1 = display-off (prepare),
++ * 2 = D0-exit (suspend), 4 = arm/disarm the EC wakeup IRQ, 8 = D0-entry (resume), 16 = display-on
++ * (complete). 31 sends all of them.
++ *
++ * The default, 29, leaves out D0-exit: on the Surface Pro 9 5G (SC8280XP) the EC resets the SoC when
++ * it gets D0-exit on a suspend soon after boot or resume. Runtime writable.
++ */
++static unsigned int pm_notif = 29;
++module_param(pm_notif, uint, 0644);
++MODULE_PARM_DESC(pm_notif,
++		 "EC notifications on system suspend/resume, bit mask: 1 display-off, 2 D0-exit, 4 wakeup IRQ, 8 D0-entry, 16 display-on (default 29 = all but D0-exit; 31 = all)");
++
+ static int ssam_serial_hub_pm_prepare(struct device *dev)
+ {
+ 	struct ssam_controller *c = dev_get_drvdata(dev);
+ 	int status;
+ 
++	if (!(READ_ONCE(pm_notif) & 1)) {
++		ssam_info(c, "pm: skipping display-off\n");
++		return 0;
++	}
++
+ 	/*
+ 	 * Try to signal display-off, This will quiesce events.
+ 	 *
+@@ -435,6 +454,9 @@ static void ssam_serial_hub_pm_complete(struct device *dev)
+ 	struct ssam_controller *c = dev_get_drvdata(dev);
+ 	int status;
+ 
++	if (!(READ_ONCE(pm_notif) & 16))
++		return;
++
+ 	/*
+ 	 * Try to signal display-on. This will restore events.
+ 	 *
+@@ -458,15 +480,19 @@ static int ssam_serial_hub_pm_suspend(struct device *dev)
+ 	 * error.
+ 	 */
+ 
+-	status = ssam_ctrl_notif_d0_exit(c);
+-	if (status) {
+-		ssam_err(c, "pm: D0-exit notification failed: %d\n", status);
+-		goto err_notif;
++	if (READ_ONCE(pm_notif) & 2) {
++		status = ssam_ctrl_notif_d0_exit(c);
++		if (status) {
++			ssam_err(c, "pm: D0-exit notification failed: %d\n", status);
++			goto err_notif;
++		}
+ 	}
+ 
+-	status = ssam_irq_arm_for_wakeup(c);
+-	if (status)
+-		goto err_irq;
++	if (READ_ONCE(pm_notif) & 4) {
++		status = ssam_irq_arm_for_wakeup(c);
++		if (status)
++			goto err_irq;
++	}
+ 
+ 	WARN_ON(ssam_controller_suspend(c));
+ 	return 0;
+@@ -495,11 +521,14 @@ static int ssam_serial_hub_pm_resume(struct device *dev)
+ 	 * signal it here.
+ 	 */
+ 
+-	ssam_irq_disarm_wakeup(c);
++	if (READ_ONCE(pm_notif) & 4)
++		ssam_irq_disarm_wakeup(c);
+ 
+-	status = ssam_ctrl_notif_d0_entry(c);
+-	if (status)
+-		ssam_err(c, "pm: D0-entry notification failed: %d\n", status);
++	if (READ_ONCE(pm_notif) & 8) {
++		status = ssam_ctrl_notif_d0_entry(c);
++		if (status)
++			ssam_err(c, "pm: D0-entry notification failed: %d\n", status);
++	}
+ 
+ 	return 0;
+ }

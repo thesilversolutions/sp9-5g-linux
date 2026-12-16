@@ -1,0 +1,9 @@
+[Unit]
+Description=Arcata: deep-sleep setup ~2 min after boot (drivers probed by then)
+
+[Timer]
+OnBootSec=2min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

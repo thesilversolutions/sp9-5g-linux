@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dale Whinham <daleyo@gmail.com>
+Date: Sat, 17 Oct 2026 21:59:55 +0100
+Subject: [PATCH] HID: spi-hid: Rebind the G6 digitizer after reset
+
+The digitizer loses the heatmap mode set by iptsd across a reset, so
+recreate the HID device afterwards. Based on rebind_after_reset from
+Jizhou Tong's Romulus13 RFC.
+---
+ drivers/hid/spi-hid/spi-hid-core.c | 19 +++++++++++++------
+ drivers/hid/spi-hid/spi-hid-of.c   |  4 ++++
+ drivers/hid/spi-hid/spi-hid.h      |  2 ++
+ 3 files changed, 19 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/hid/spi-hid/spi-hid-core.c b/drivers/hid/spi-hid/spi-hid-core.c
+index d3301f17e..ec997c04f 100644
+--- a/drivers/hid/spi-hid/spi-hid-core.c
++++ b/drivers/hid/spi-hid/spi-hid-core.c
+@@ -253,8 +253,9 @@ static const char *spi_hid_power_mode_string(enum hidspi_power_state power_state
+ 
+ /*
+  * Wait for the device descriptor response after reset; the device then takes
+- * requests. Set READY here: the report descriptor check that normally sets it
+- * needs power_lock, which callers hold.
++ * requests. Set READY here for devices that reuse their HID instance: the
++ * report descriptor check needs power_lock, which callers hold. Devices that
++ * rebind after reset become ready when their new HID instance is parsed.
+  */
+ static int spi_hid_wait_for_reset(struct spi_hid *shid)
+ {
+@@ -270,7 +271,8 @@ static int spi_hid_wait_for_reset(struct spi_hid *shid)
+ 		return -ETIMEDOUT;
+ 	}
+ 
+-	set_bit(SPI_HID_READY, &shid->flags);
++	if (!shid->conf->rebind_after_reset)
++		set_bit(SPI_HID_READY, &shid->flags);
+ 	return 0;
+ }
+ 
+@@ -331,7 +333,8 @@ static int spi_hid_suspend(struct spi_hid *shid)
+ 				shid->ops->deassert_reset(shid->ops);
+ 				enable_irq(shid->spi->irq);
+ 				if (shid->hid) {
+-					if (!spi_hid_wait_for_reset(shid))
++					if (!spi_hid_wait_for_reset(shid) &&
++					    !shid->conf->rebind_after_reset)
+ 						hid_driver_reset_resume(shid->hid);
+ 				}
+ 				return error;
+@@ -396,6 +399,9 @@ static int spi_hid_resume(struct spi_hid *shid)
+ 			error = spi_hid_wait_for_reset(shid);
+ 			if (error)
+ 				return error;
++			/* Refresh will recreate the HID device after the handshake. */
++			if (shid->conf->rebind_after_reset)
++				return 0;
+ 		}
+ 		error = hid_driver_reset_resume(shid->hid);
+ 		if (error) {
+@@ -880,8 +886,9 @@ static void spi_hid_refresh_device(struct spi_hid *shid)
+ 				     (size_t)error);
+ 	}
+ 
+-	/* Same report descriptor, so no need to create a new hid device. */
+-	if (new_crc32 == shid->report_descriptor_crc32) {
++	/* Some devices lose userspace-selected modes even with the same CRC. */
++	if (new_crc32 == shid->report_descriptor_crc32 &&
++	    !shid->conf->rebind_after_reset) {
+ 		set_bit(SPI_HID_READY, &shid->flags);
+ 		return;
+ 	}
+diff --git a/drivers/hid/spi-hid/spi-hid-of.c b/drivers/hid/spi-hid/spi-hid-of.c
+index 11f940285..09001ad92 100644
+--- a/drivers/hid/spi-hid/spi-hid-of.c
++++ b/drivers/hid/spi-hid/spi-hid-of.c
+@@ -98,6 +98,10 @@ static int spi_hid_of_populate_config(struct spi_hid_of_config *conf,
+ 		return -ENODEV;
+ 	}
+ 
++	/* Reset loses the heatmap mode selected by iptsd. */
++	if (device_is_compatible(dev, "microsoft,g6-touch-digitizer"))
++		conf->property_conf.rebind_after_reset = true;
++
+ 	conf->supply = devm_regulator_get(dev, "vdd");
+ 	if (IS_ERR(conf->supply))
+ 		return dev_err_probe(dev, PTR_ERR(conf->supply),
+diff --git a/drivers/hid/spi-hid/spi-hid.h b/drivers/hid/spi-hid/spi-hid.h
+index 17b2fdf19..9fc961961 100644
+--- a/drivers/hid/spi-hid/spi-hid.h
++++ b/drivers/hid/spi-hid/spi-hid.h
+@@ -17,6 +17,8 @@ struct spi_hid_conf {
+ 	u32 output_report_address;
+ 	u8 read_opcode;
+ 	u8 write_opcode;
++	/* Reconnect hidraw clients when reset loses device-specific state. */
++	bool rebind_after_reset;
+ };
+ 
+ /**

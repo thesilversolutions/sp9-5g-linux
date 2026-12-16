@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Wed, 4 Nov 2026 17:36:40 +0000
+Subject: [PATCH] interconnect: qcom: sc8280xp: keep PCI0 and SN4 alive
+
+On the Surface Pro 9 5G every wake from s2idle with the CPU cluster
+collapsed reset the SoC once the interconnects had synced. Bisected on
+the device: holding only aggre2's floors wakes fine; a vote on PCI0
+alone or on SN4 alone still resets; a minimal vote on both in the
+AMC/WAKE sets wakes fine, and DDR then enters its low-power mode during
+sleep.
+
+Mark both BCMs keepalive, which is exactly that minimal AMC/WAKE vote.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/interconnect/qcom/sc8280xp.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/interconnect/qcom/sc8280xp.c b/drivers/interconnect/qcom/sc8280xp.c
+index 15e284fcd..06fb0904e 100644
+--- a/drivers/interconnect/qcom/sc8280xp.c
++++ b/drivers/interconnect/qcom/sc8280xp.c
+@@ -2141,6 +2141,14 @@ static struct qcom_icc_bcm bcm_nsb1 = {
+ 
+ static struct qcom_icc_bcm bcm_pci0 = {
+ 	.name = "PCI0",
++	/*
++	 * Microsoft Surface Pro 9 5G: unless PCI0 and SN4 both carry a vote in the wake set,
++	 * every wake from s2idle with the CPU cluster collapsed resets the SoC (in tests,
++	 * a vote on only one of them still resets; a minimal AMC/WAKE vote on both
++	 * wakes fine). keepalive is that minimal vote; the sleep set stays free, so DDR can
++	 * still enter its low-power mode.
++	 */
++	.keepalive = true,
+ 	.num_nodes = 1,
+ 	.nodes = { &qns_pcie_gem_noc },
+ };
+@@ -2208,6 +2216,8 @@ static struct qcom_icc_bcm bcm_sn3 = {
+ 
+ static struct qcom_icc_bcm bcm_sn4 = {
+ 	.name = "SN4",
++	/* see bcm_pci0: needed at wake together with PCI0 */
++	.keepalive = true,
+ 	.num_nodes = 2,
+ 	.nodes = { &qns_a2noc_snoc,
+ 		   &qnm_aggre2_noc

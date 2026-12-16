@@ -1,0 +1,15 @@
+# Arcata: the kernel is the custom linux-image-7.3.0-arcata .deb. Never install an Ubuntu kernel.
+Package: linux-generic* linux-image-generic* linux-image-[0-9]* linux-modules-[0-9]* linux-modules-extra-* linux-main-modules-* linux-headers-generic* linux-virtual* linux-image-virtual* linux-signed-* linux-image-unsigned-* linux-raspi* linux-oem-* linux-hwe-* linux-lowlatency* linux-tools-[0-9]* linux-headers-[0-9]*
+Pin: release o=Ubuntu
+Pin-Priority: -1
+
+# Hard rule: nothing on the tablet may write EFI variables or the internal disk's ESP.
+# grub-efi-arm64 / shim run grub-install from their postinst; efibootmgr writes Boot#### vars.
+Package: grub-efi-arm64 grub-efi-arm64-signed shim-signed shim efibootmgr os-prober
+Pin: release o=Ubuntu
+Pin-Priority: -1
+
+# These debs are snap wrappers whose maintainer scripts need a running snapd; they fail in a build chroot.
+Package: firefox thunderbird
+Pin: release o=Ubuntu
+Pin-Priority: -1

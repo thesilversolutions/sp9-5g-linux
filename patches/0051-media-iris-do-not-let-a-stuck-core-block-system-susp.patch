@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 22:28:03 +0000
+Subject: [PATCH] media: iris: do not let a stuck core block system suspend
+
+System suspend uses pm_runtime_force_suspend(), i.e. the runtime suspend
+callback, which returns -EAGAIN while the firmware is not idle. After a
+firmware sys error the reloaded firmware can stay non-idle
+("skip power collapse, wfi=0x0, idle=0x0, pcr=0x0, ctrl=0x1") for good:
+runtime suspend then fails every autosuspend period and every system
+suspend aborts until reboot (seen on SC8280XP with Firefox H.264 decode).
+
+Retry once after 50 ms for a transient busy core. If the core is still not
+idle, move the open instances to the error state, unload the firmware and
+power the core off, then complete the suspend. The next open loads the
+firmware again via iris_core_init().
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/platform/qcom/iris/iris_probe.c | 42 ++++++++++++++++++-
+ 1 file changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_probe.c b/drivers/media/platform/qcom/iris/iris_probe.c
+index e4acf4a74..223de2337 100644
+--- a/drivers/media/platform/qcom/iris/iris_probe.c
++++ b/drivers/media/platform/qcom/iris/iris_probe.c
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include <linux/clk.h>
++#include <linux/delay.h>
+ #include <linux/interconnect.h>
+ #include <linux/module.h>
+ #include <linux/pm_domain.h>
+@@ -14,6 +15,7 @@
+ 
+ #include "iris_core.h"
+ #include "iris_ctrls.h"
++#include "iris_instance.h"
+ #include "iris_vidc.h"
+ 
+ static int iris_init_icc(struct iris_core *core)
+@@ -349,8 +351,46 @@ static int __maybe_unused iris_pm_resume(struct device *dev)
+ 	return ret;
+ }
+ 
++/*
++ * System suspend goes through the runtime suspend callback, which refuses (-EAGAIN)
++ * while the firmware is not idle. After a firmware sys error the reloaded firmware
++ * can stay non-idle for good, and then every system suspend aborts until reboot.
++ * Retry once for a transient busy core; if it is still not idle, fail the open
++ * sessions, unload the firmware and power the core off. The next open of the
++ * device loads the firmware again (iris_core_init from IRIS_CORE_DEINIT).
++ */
++static int __maybe_unused iris_pm_system_suspend(struct device *dev)
++{
++	struct iris_core *core = dev_get_drvdata(dev);
++	struct iris_inst *inst;
++	int ret;
++
++	ret = pm_runtime_force_suspend(dev);
++	if (ret != -EAGAIN)
++		return ret;
++
++	msleep(50);
++	ret = pm_runtime_force_suspend(dev);
++	if (ret != -EAGAIN)
++		return ret;
++
++	dev_warn(dev, "core not idle at system suspend, unloading firmware\n");
++
++	cancel_delayed_work_sync(&core->sys_error_handler);
++
++	mutex_lock(&core->lock);
++	list_for_each_entry(inst, &core->instances, list)
++		iris_inst_change_state(inst, IRIS_INST_ERROR);
++	core->state = IRIS_CORE_ERROR;
++	mutex_unlock(&core->lock);
++
++	iris_core_deinit(core);
++
++	return pm_runtime_force_suspend(dev);
++}
++
+ static const struct dev_pm_ops iris_pm_ops = {
+-	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
++	SET_SYSTEM_SLEEP_PM_OPS(iris_pm_system_suspend,
+ 				pm_runtime_force_resume)
+ 	SET_RUNTIME_PM_OPS(iris_pm_suspend, iris_pm_resume, NULL)
+ };

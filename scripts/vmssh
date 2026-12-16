@@ -1,0 +1,4 @@
+#!/bin/bash
+# ssh into the builder VM from the build machine
+WORK=${WORK:-/work}   # the repository checkout (mounted at /work in the builder VM; set WORK for another path)
+exec ssh -q -i $WORK/vm/id_ed25519 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o ServerAliveInterval=30 -p 22722 builder@127.0.0.1 "$@"

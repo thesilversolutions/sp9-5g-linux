@@ -1,0 +1,27 @@
+#!/bin/sh
+# Compare power profiles on battery: for each profile, 60 s idle (screen on) + a fixed CPU job (xz -T8 on 200 MB).
+# Prints time, average battery power (power_now, sampled every second) and energy for the job.
+# Run unplugged, nothing else busy. Usage: arcata-power-bench [profiles...]  (default: balanced power-saver)
+PN=/sys/class/power_supply/qcom-battmgr-bat/power_now
+DATA=${TMPDIR:-/tmp}/arcata-bench.tar
+[ -s $DATA ] || tar cf - /usr/lib 2>/dev/null | head -c 200000000 > $DATA
+[ "$(cat /sys/class/power_supply/qcom-battmgr-bat/status)" = Discharging ] || echo "WARNING: not on battery"
+S=${TMPDIR:-/tmp}/arcata-bench.samples
+run() {	# run "$@" in the foreground, sample power_now every second meanwhile; print "<seconds> <avg W>"
+	: > $S
+	( while :; do cat $PN >> $S; sleep 1; done ) & sp=$!
+	t0=$(date +%s.%N); "$@"; t1=$(date +%s.%N)
+	kill $sp; wait $sp 2>/dev/null
+	awk -v a=$t0 -v b=$t1 '{ v = $1 < 0 ? -$1 : $1; s += v; n++ }
+		END { printf "%.1f %.2f", b - a, (n ? s / n / 1e6 : 0) }' $S
+}
+PROFS=${*:-balanced power-saver}
+for prof in $PROFS; do
+	echo "$prof: 10 s settle, 60 s idle, xz job ..." >&2
+	powerprofilesctl set $prof; sleep 10
+	set -- $(run sleep 60); idle=$2
+	set -- $(run sh -c "xz -T8 -6 -c $DATA > /dev/null")
+	awk -v p=$prof -v i=$idle -v t=$1 -v w=$2 \
+		'BEGIN { printf "%-12s idle %.2f W | xz job %.1f s, %.2f W avg, %.0f J\n", p, i, t, w, t * w }'
+done
+powerprofilesctl set balanced

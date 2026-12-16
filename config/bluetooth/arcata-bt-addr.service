@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Arcata: put the Bluetooth address into the device tree (the controller has none of its own)
+# Before the login screen and the first-boot questions, so nothing can suspend with an address-less controller.
+# If the running device tree has the all-zero placeholder, this reboots once.
+# After the other first-boot jobs too: its reboot must not kill the firmware sync's initramfs rebuild
+# (if it does, the initramfs never gets the firmware).
+After=local-fs.target systemd-machine-id-commit.service arcata-firmware-sync.service arcata-growroot.service
+RequiresMountsFor=/boot/efi
+Before=display-manager.service gdm.service arcata-set-password.service getty@tty1.service bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutSec=60
+ExecStart=/usr/local/sbin/arcata-bt-addr
+
+[Install]
+WantedBy=multi-user.target

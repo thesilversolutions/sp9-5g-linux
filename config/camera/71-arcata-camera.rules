@@ -1,0 +1,5 @@
+# arcata: rear ov13858 sensor digital gain 3x (3072; 1024 = 1x) at every boot.
+# libcamera's soft-ISP AGC only drives exposure and analogue gain; indoors the rear sensor sits at its limits
+# (33 ms, 15.5x) and stays ~3x darker than the front. The value persists in the driver and is applied at every
+# stream start. Remove this file to go back to 1x.
+ACTION=="add", SUBSYSTEM=="video4linux", KERNEL=="v4l-subdev*", ATTR{name}=="ov13858 *", RUN+="/usr/bin/v4l2-ctl -d $devnode -c digital_gain=3072"

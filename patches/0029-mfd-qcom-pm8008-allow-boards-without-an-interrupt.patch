@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Fri, 30 Oct 2026 22:17:19 +0000
+Subject: [PATCH] mfd: qcom-pm8008: allow boards without an interrupt
+
+The Surface Pro 9 5G's PM8008 camera PMIC has no interrupt: the DSDT gives
+it only I2C and a reset GPIO, and Windows assigns it none. Without one the
+probe fails in regmap_add_irq_chip(). Register only the regulator cell
+then; the temperature alarm and GPIO cells need the IRQ domain.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/mfd/qcom-pm8008.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/mfd/qcom-pm8008.c b/drivers/mfd/qcom-pm8008.c
+index 60204cc9a..33c9b2f09 100644
+--- a/drivers/mfd/qcom-pm8008.c
++++ b/drivers/mfd/qcom-pm8008.c
+@@ -231,6 +231,15 @@ static int pm8008_probe(struct i2c_client *client)
+ 	 */
+ 	usleep_range(1000, 2000);
+ 
++	/*
++	 * Some boards don't wire the interrupt (the Surface Pro 9 5G's ACPI and Windows driver use none).
++	 * The regulators don't need it: register only those, without the temperature alarm and GPIOs.
++	 */
++	if (client->irq <= 0) {
++		dev_warn(dev, "no interrupt, registering the regulators only\n");
++		return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO, pm8008_cells, 1, NULL, 0, NULL);
++	}
++
+ 	name = devm_kasprintf(dev, GFP_KERNEL, "%pOF-internal", dev->of_node);
+ 	if (!name)
+ 		return -ENOMEM;

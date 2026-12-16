@@ -1,0 +1,240 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Fri, 30 Oct 2026 04:28:14 +0000
+Subject: [PATCH] spi: geni-qcom: make QSPI 1-4-4 reads work on SC8280XP
+
+On SC8280XP the GSI firmware sends the tx_cmd_len "command" bytes on one
+lane and starts RX right after them. With opcode + 3 address bytes as
+the command, a 1-4-4 device (read opcode 0xEB) gets its address on one
+lane and every quad read returns zeros. With an opcode-only command it
+answers, and the RX stream starts with the address phase (3 bytes on 4
+lanes) and the dummy clocks (4 bytes): the data begins at byte 7.
+
+For quad reads with the read opcode in GPI mode, send only the opcode
+as the command, receive len + skip bytes into a bounce buffer (skip =
+address bytes + dummy cycles on 4 lanes = 7) and copy the data out from
+offset skip. The bounce buffers are mapped with the QUP wrapper device,
+whose stream ID the GSI uses (mapping them with the GPI controller
+faults in the SMMU on every transfer). geni_can_dma() leaves these
+transfers unmapped so the core's DMA unmap cannot undo the copy.
+
+With this the Surface Pro 9 5G touch/pen digitizer enumerates.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/spi/spi-geni-qcom.c | 139 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 136 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/spi/spi-geni-qcom.c b/drivers/spi/spi-geni-qcom.c
+index 7a8f8bdcf..c54e03392 100644
+--- a/drivers/spi/spi-geni-qcom.c
++++ b/drivers/spi/spi-geni-qcom.c
+@@ -167,6 +167,14 @@ struct spi_geni_master {
+ 	int cur_xfer_mode;
+ 	const struct geni_spi_desc *dev_data;
+ 	struct spi_geni_qspi_params qspi;
++	/* quad fix bounce buffers for the transfer in flight (driver-mapped, see geni_can_dma()) */
++	struct {
++		u8 *tx, *rx;
++		dma_addr_t tx_dma, rx_dma;
++		size_t tx_len, rx_len, skip;
++		void *dst;
++		size_t dst_len;
++	} qfix;
+ };
+ 
+ static inline bool spi_geni_is_qspi(const struct spi_geni_master *mas)
+@@ -492,6 +500,108 @@ static int setup_fifo_params(struct spi_device *spi_slv,
+ 	return 0;
+ }
+ 
++/*
++ * SC8280XP quad reads: the GSI firmware sends the tx_cmd_len "command" bytes on one lane and starts RX
++ * right after them. With opcode + 3 address bytes as the command, a 1-4-4 device (0xEB) gets its address
++ * on the wrong lane count and every quad read is zeros. With an opcode-only command the device answers,
++ * and RX begins with the address phase (3 bytes on 4 lanes) and the device's dummy clocks (8 clocks on
++ * 4 lanes = 4 bytes), so the data starts 7 bytes in. The quad fix sends the opcode alone and receives
++ * len + skip bytes into a bounce buffer, then copies out from offset skip.
++ */
++/* A quad read (read opcode + address + dummy, then data on 4 lanes) that the quad fix handles. */
++static bool qspi_quad_fix_applies(struct spi_geni_master *mas, struct spi_transfer *xfer)
++{
++	const u8 *tx = xfer->tx_buf;
++
++	return spi_geni_is_qspi(mas) && mas->cur_xfer_mode == GENI_GPI_DMA &&
++	       tx && xfer->rx_buf && xfer->len > 1 && xfer->bits_per_word == 8 &&
++	       tx[0] == mas->qspi.read_opcode;
++}
++
++/*
++ * The device to map the bounce buffers with: the one the SPI core maps GPI transfers with (dma_map_dev,
++ * the QUP wrapper). The GSI reaches memory with the wrapper's stream ID, not the GPI controller's:
++ * buffers mapped with mas->tx/rx->device->dev fault in the SMMU on every transfer.
++ */
++static struct device *qspi_quad_fix_map_dev(struct spi_geni_master *mas)
++{
++	return mas->dev->parent;
++}
++
++static void qspi_quad_fix_release(struct spi_geni_master *mas)
++{
++	struct device *dma_dev = qspi_quad_fix_map_dev(mas);
++
++	if (mas->qfix.rx) {
++		dma_unmap_single(dma_dev, mas->qfix.rx_dma, mas->qfix.rx_len, DMA_FROM_DEVICE);
++		kfree(mas->qfix.rx);
++	}
++	if (mas->qfix.tx) {
++		dma_unmap_single(dma_dev, mas->qfix.tx_dma, mas->qfix.tx_len, DMA_TO_DEVICE);
++		kfree(mas->qfix.tx);
++	}
++	memset(&mas->qfix, 0, sizeof(mas->qfix));
++}
++
++/* Copy the received data out of the bounce buffer (after the DMA completed) and free it. */
++static void qspi_quad_fix_finish(struct spi_geni_master *mas, bool ok)
++{
++	if (!mas->qfix.rx)
++		return;
++	dma_unmap_single(qspi_quad_fix_map_dev(mas), mas->qfix.rx_dma, mas->qfix.rx_len, DMA_FROM_DEVICE);
++	if (ok)
++		memcpy(mas->qfix.dst, mas->qfix.rx + mas->qfix.skip, mas->qfix.dst_len);
++	kfree(mas->qfix.rx);
++	mas->qfix.rx = NULL;
++	qspi_quad_fix_release(mas);
++}
++
++/*
++ * Set up the bounce buffers: TX = the transfer's bytes (only the opcode goes out as the command; gpi
++ * trims the TX DMA to tx_cmd_len), RX = skip + len bytes.
++ */
++static int qspi_quad_fix_prepare(struct spi_geni_master *mas, struct spi_transfer *xfer,
++				 struct scatterlist *tx_sg, struct scatterlist *rx_sg, size_t skip)
++{
++	struct device *tx_dev = qspi_quad_fix_map_dev(mas), *rx_dev = tx_dev;
++
++	if (mas->qfix.rx || mas->qfix.tx) {
++		dev_warn(mas->dev, "qspi quad fix: previous transfer's buffers still held, releasing\n");
++		qspi_quad_fix_release(mas);
++	}
++	mas->qfix.tx_len = xfer->len;
++	mas->qfix.rx_len = xfer->len + skip;
++	mas->qfix.tx = kmemdup(xfer->tx_buf, xfer->len, GFP_KERNEL);
++	mas->qfix.rx = kzalloc(mas->qfix.rx_len, GFP_KERNEL);
++	if (!mas->qfix.tx || !mas->qfix.rx)
++		goto err_free;
++	mas->qfix.tx_dma = dma_map_single(tx_dev, mas->qfix.tx, mas->qfix.tx_len, DMA_TO_DEVICE);
++	if (dma_mapping_error(tx_dev, mas->qfix.tx_dma))
++		goto err_free;
++	mas->qfix.rx_dma = dma_map_single(rx_dev, mas->qfix.rx, mas->qfix.rx_len, DMA_FROM_DEVICE);
++	if (dma_mapping_error(rx_dev, mas->qfix.rx_dma)) {
++		dma_unmap_single(tx_dev, mas->qfix.tx_dma, mas->qfix.tx_len, DMA_TO_DEVICE);
++		goto err_free;
++	}
++	mas->qfix.skip = skip;
++	mas->qfix.dst = xfer->rx_buf;
++	mas->qfix.dst_len = xfer->len;
++
++	sg_init_one(tx_sg, mas->qfix.tx, mas->qfix.tx_len);
++	sg_dma_address(tx_sg) = mas->qfix.tx_dma;
++	sg_dma_len(tx_sg) = mas->qfix.tx_len;
++	sg_init_one(rx_sg, mas->qfix.rx, mas->qfix.rx_len);
++	sg_dma_address(rx_sg) = mas->qfix.rx_dma;
++	sg_dma_len(rx_sg) = mas->qfix.rx_len;
++	return 0;
++
++err_free:
++	kfree(mas->qfix.tx);
++	kfree(mas->qfix.rx);
++	memset(&mas->qfix, 0, sizeof(mas->qfix));
++	return -ENOMEM;
++}
++
+ static void
+ spi_gsi_callback_result(void *cb, const struct dmaengine_result *result)
+ {
+@@ -502,6 +612,7 @@ spi_gsi_callback_result(void *cb, const struct dmaengine_result *result)
+ 	if (result->result != DMA_TRANS_NOERROR) {
+ 		dev_err(&spi->dev, "DMA txn failed: %d\n", result->result);
+ 		trace_geni_se_regs(&mas->se);
++		qspi_quad_fix_finish(mas, false);
+ 		spi_finalize_current_transfer(spi);
+ 		return;
+ 	}
+@@ -514,6 +625,8 @@ spi_gsi_callback_result(void *cb, const struct dmaengine_result *result)
+ 		trace_geni_se_regs(&mas->se);
+ 	}
+ 
++	qspi_quad_fix_finish(mas, !spi->cur_msg->status);
++
+ 	spi_finalize_current_transfer(spi);
+ }
+ 
+@@ -524,6 +637,10 @@ static int setup_gsi_xfer(struct spi_transfer *xfer, struct spi_geni_master *mas
+ 	struct dma_slave_config config = {};
+ 	struct gpi_spi_config peripheral = {};
+ 	struct dma_async_tx_descriptor *tx_desc, *rx_desc;
++	struct scatterlist *tx_sgl = xfer->tx_sg.sgl, *rx_sgl = xfer->rx_sg.sgl;
++	unsigned int tx_nents = xfer->tx_sg.nents, rx_nents = xfer->rx_sg.nents;
++	struct scatterlist qfix_tx_sg, qfix_rx_sg;
++	size_t qfix_skip = 0;
+ 	int ret;
+ 
+ 	config.peripheral_config = &peripheral;
+@@ -617,6 +734,20 @@ static int setup_gsi_xfer(struct spi_transfer *xfer, struct spi_geni_master *mas
+ 			if (tx[0] == mas->qspi.read_opcode) {
+ 				peripheral.dummy_clk_cnt = mas->qspi.dummy_clk_cnt;
+ 				peripheral.tx_cmd_len = mas->qspi.tx_cmd_len;
++				/* only when the SPI core left this transfer unmapped (geni_can_dma()) */
++				if (qspi_quad_fix_applies(mas, xfer) && !xfer->rx_sg_mapped && !xfer->tx_sg_mapped) {
++					/* skip = address bytes (command length - opcode) + dummy clocks on 4 lanes */
++					qfix_skip = (mas->qspi.tx_cmd_len > 1 ? mas->qspi.tx_cmd_len - 1 : 0) +
++						    DIV_ROUND_UP(peripheral.dummy_clk_cnt * 4, 8);
++					peripheral.tx_cmd_len = 1;
++					peripheral.rx_len = xfer->len + qfix_skip;
++					ret = qspi_quad_fix_prepare(mas, xfer, &qfix_tx_sg, &qfix_rx_sg, qfix_skip);
++					if (ret)
++						return ret;
++					tx_sgl = &qfix_tx_sg;
++					rx_sgl = &qfix_rx_sg;
++					tx_nents = rx_nents = 1;
++				}
+ 			} else {
+ 				peripheral.cmd = SPI_TX;
+ 				peripheral.dummy_clk_cnt = 0;
+@@ -629,10 +760,11 @@ static int setup_gsi_xfer(struct spi_transfer *xfer, struct spi_geni_master *mas
+ 
+ 	if (peripheral.cmd & SPI_RX) {
+ 		dmaengine_slave_config(mas->rx, &config);
+-		rx_desc = dmaengine_prep_slave_sg(mas->rx, xfer->rx_sg.sgl, xfer->rx_sg.nents,
++		rx_desc = dmaengine_prep_slave_sg(mas->rx, rx_sgl, rx_nents,
+ 						  DMA_DEV_TO_MEM, flags);
+ 		if (!rx_desc) {
+ 			dev_err(mas->dev, "Err setting up rx desc\n");
++			qspi_quad_fix_release(mas);
+ 			return -EIO;
+ 		}
+ 	}
+@@ -642,10 +774,11 @@ static int setup_gsi_xfer(struct spi_transfer *xfer, struct spi_geni_master *mas
+ 	 * need TX to be prepared per GSI spec
+ 	 */
+ 	dmaengine_slave_config(mas->tx, &config);
+-	tx_desc = dmaengine_prep_slave_sg(mas->tx, xfer->tx_sg.sgl, xfer->tx_sg.nents,
++	tx_desc = dmaengine_prep_slave_sg(mas->tx, tx_sgl, tx_nents,
+ 					  DMA_MEM_TO_DEV, flags);
+ 	if (!tx_desc) {
+ 		dev_err(mas->dev, "Err setting up tx desc\n");
++		qspi_quad_fix_release(mas);
+ 		return -EIO;
+ 	}
+ 
+@@ -694,7 +827,7 @@ static bool geni_can_dma(struct spi_controller *ctlr,
+ 	u32 len, fifo_size;
+ 
+ 	if (mas->cur_xfer_mode == GENI_GPI_DMA)
+-		return true;
++		return !qspi_quad_fix_applies(mas, xfer);
+ 
+ 	/* Set SE DMA mode for SPI target. */
+ 	if (ctlr->target)

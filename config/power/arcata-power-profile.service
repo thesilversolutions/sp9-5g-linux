@@ -1,0 +1,15 @@
+[Unit]
+Description=arcata: apply CPU/GPU caps for the active power profile (power-profiles-daemon)
+After=power-profiles-daemon.service
+Wants=power-profiles-daemon.service
+
+[Service]
+ExecStart=/usr/local/sbin/arcata-power-profile watch
+ExecStopPost=/usr/local/sbin/arcata-power-profile reset
+Restart=on-failure
+RestartSec=5
+
+[Install]
+# graphical.target, like power-profiles-daemon itself (PPD is After=multi-user.target): WantedBy=multi-user
+# made an ordering cycle and systemd dropped this job at every boot.
+WantedBy=graphical.target

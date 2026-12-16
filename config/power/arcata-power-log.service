@@ -1,0 +1,6 @@
+[Unit]
+Description=arcata: log battery energy and power profile (awake power per profile)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/arcata-power-log

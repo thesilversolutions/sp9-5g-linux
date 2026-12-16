@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Sun, 1 Nov 2026 18:38:10 +0000
+Subject: [PATCH] media: i2c: ov5693: fix the horizontal flip polarity
+
+The OV5693 pixel array reads out mirrored; the driver's own default
+register table sets the mirror bits (0x3821 = 0x1e) to get a normal
+image, but V4L2_CID_HFLIP = 0 then clears them again at stream start.
+On the Surface Pro 9 5G (front sensor rotated 180 degrees) libcamera's
+HFLIP + VFLIP gave an upright but mirrored image. Clear the mirror bits
+for HFLIP = 1 instead.
+
+With the mirror bits cleared the Bayer pattern moves by one column, so
+also start the ISP window (0x3810) one pixel later, as ov13b10 does, to
+keep the advertised BGGR order.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/i2c/ov5693.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/ov5693.c b/drivers/media/i2c/ov5693.c
+index 4cc796bbe..f526323ef 100644
+--- a/drivers/media/i2c/ov5693.c
++++ b/drivers/media/i2c/ov5693.c
+@@ -375,8 +375,24 @@ static int ov5693_flip_horz_configure(struct ov5693_device *ov5693,
+ 		  OV5693_FORMAT2_FLIP_HORZ_SENSOR_EN;
+ 	int ret;
+ 
++	/*
++	 * The OV5693 array reads out mirrored: the mirror bits set (the
++	 * 0x3821 = 0x1e default in ov5693_global_regs) give the unmirrored
++	 * image, so HFLIP clears them. Found on the Surface Pro 9 5G front
++	 * camera (rotation 180): with the old polarity, libcamera's HFLIP+VFLIP
++	 * gave an upright but mirrored image.
++	 */
+ 	ret = cci_update_bits(ov5693->regmap, OV5693_FORMAT2_REG, bits,
+-			      enable ? bits : 0, NULL);
++			      enable ? 0 : bits, NULL);
++	if (ret)
++		return ret;
++
++	/*
++	 * Mirroring moves the Bayer pattern by one column (red turns green);
++	 * start the ISP window one pixel later to keep BGGR.
++	 */
++	ret = cci_write(ov5693->regmap, OV5693_OFFSET_START_X_REG,
++			enable ? 1 : 0, NULL);
+ 	if (ret)
+ 		return ret;
+ 

@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 15:26:29 +0000
+Subject: [PATCH] arm64: dts: qcom: sc8280xp-microsoft-arcata: volume keys are
+ not wakeup sources
+
+A press in a bag woke the tablet repeatedly (lid closed, or after an idle
+suspend with the lid still open). Power key and lid opening are enough to
+wake it; the volume keys keep working as keys while awake.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts | 2 --
+ 1 file changed, 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+index 13df06647..776347381 100644
+--- a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+@@ -69,7 +69,6 @@ key-vol-down {
+ 			linux,code = <KEY_VOLUMEDOWN>;
+ 			debounce-interval = <15>;
+ 			linux,can-disable;
+-			wakeup-source;
+ 		};
+ 
+ 		key-vol-up {
+@@ -78,7 +77,6 @@ key-vol-up {
+ 			linux,code = <KEY_VOLUMEUP>;
+ 			debounce-interval = <15>;
+ 			linux,can-disable;
+-			wakeup-source;
+ 		};
+ 
+ 		switch-lid {

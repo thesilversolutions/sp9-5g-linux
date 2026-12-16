@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Sat, 31 Oct 2026 15:58:45 +0000
+Subject: [PATCH] i2c: qcom-cci: initialise all masters' completions before the
+ reset
+
+cci_reset() waits on master[0]'s completion for the controller reset, but
+cci_probe() only initialised the completions of the buses enabled in the DT.
+With bus 0 disabled (e.g. a board that uses only cci2 bus 1) the probe waits
+on an uninitialised completion and oopses in wait_for_completion_timeout()
+with interrupts disabled, which hangs the boot.
+
+Initialise every master's completion up front.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/i2c/busses/i2c-qcom-cci.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/i2c/busses/i2c-qcom-cci.c b/drivers/i2c/busses/i2c-qcom-cci.c
+index bd70c6bae..10ed0582f 100644
+--- a/drivers/i2c/busses/i2c-qcom-cci.c
++++ b/drivers/i2c/busses/i2c-qcom-cci.c
+@@ -520,6 +520,14 @@ static int cci_probe(struct platform_device *pdev)
+ 	if (!cci->data)
+ 		return -ENOENT;
+ 
++	/*
++	 * cci_reset() waits on master[0]'s completion even when bus 0 is
++	 * disabled in the DT, so initialise every master's completion here
++	 * rather than only those of the enabled buses.
++	 */
++	for (i = 0; i < cci->data->num_masters; i++)
++		init_completion(&cci->master[i].irq_complete);
++
+ 	for_each_available_child_of_node_scoped(dev->of_node, child) {
+ 		struct cci_master *master;
+ 		u32 idx;
+@@ -558,8 +566,6 @@ static int cci_probe(struct platform_device *pdev)
+ 			else if (val == I2C_MAX_FAST_MODE_PLUS_FREQ)
+ 				master->mode = I2C_MODE_FAST_PLUS;
+ 		}
+-
+-		init_completion(&master->irq_complete);
+ 	}
+ 
+ 	/* Memory */

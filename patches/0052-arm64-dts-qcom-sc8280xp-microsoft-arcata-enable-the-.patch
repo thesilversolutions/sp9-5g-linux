@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Fri, 20 Nov 2026 18:00:00 +0000
+Subject: [PATCH] arm64: dts: qcom: sc8280xp-microsoft-arcata: enable the iris
+ video codec
+
+Enable the iris video encoder/decoder with the Surface Pro 9 5G's signed
+firmware (qcvss8280.mbn, extracted from Windows).
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+index 61cc583eb..2bbf98bff 100644
+--- a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+@@ -610,6 +610,12 @@ &gpi_dma1 {
+ 	status = "okay";
+ };
+ 
++&iris {
++	firmware-name = "qcom/sc8280xp/MICROSOFT/SurfacePro9/qcvss8280.mbn";
++
++	status = "okay";
++};
++
+ &spi20 {
+ 	/*
+ 	 * Surface Pro 9 5G touch/pen digitizer ("GTCH", MSHW0274, HID 045E:0C38). The DSDT's

@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 20:38:55 +0000
+Subject: [PATCH] media: i2c: dw9719: optional vio supply
+
+The I2C pull-ups of a camera-module bus are often on the image sensor's
+I/O rail rather than on the actuator's own supply. On the Surface Pro 9
+5G the rear module's DW9800 does not answer (-ETIMEDOUT) unless that
+rail is on, and nothing keeps it on while the sensor is powered down.
+
+Get an optional "vio" regulator, enable it before vdd at power up and
+disable it after vdd at power down. Boards without it are unchanged.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/i2c/dw9719.c | 30 ++++++++++++++++++++++++++++--
+ 1 file changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/i2c/dw9719.c b/drivers/media/i2c/dw9719.c
+index 3b7ba88fd..5b2c6ec50 100644
+--- a/drivers/media/i2c/dw9719.c
++++ b/drivers/media/i2c/dw9719.c
+@@ -86,6 +86,7 @@ struct dw9719_device {
+ 	struct device *dev;
+ 	struct regmap *regmap;
+ 	struct regulator *regulator;
++	struct regulator *vio;		/* optional I/O (I2C level) supply */
+ 	enum dw9719_model model;
+ 	u32 mode_low_bits;
+ 	u32 sac_mode;
+@@ -100,6 +101,7 @@ struct dw9719_device {
+ static int dw9719_power_down(struct dw9719_device *dw9719)
+ {
+ 	u32 reg_pwr = dw9719->model == DW9718S ? DW9718S_PD : DW9719_CONTROL;
++	int ret;
+ 
+ 	/*
+ 	 * Worth engaging the internal SHUTDOWN mode especially due to the
+@@ -107,7 +109,10 @@ static int dw9719_power_down(struct dw9719_device *dw9719)
+ 	 */
+ 	if (cci_write(dw9719->regmap, reg_pwr, DW9719_SHUTDOWN, NULL))
+ 		dev_err(dw9719->dev, "Error writing to power register\n");
+-	return regulator_disable(dw9719->regulator);
++	ret = regulator_disable(dw9719->regulator);
++	if (dw9719->vio)
++		regulator_disable(dw9719->vio);
++	return ret;
+ }
+ 
+ static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
+@@ -117,9 +122,18 @@ static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
+ 	int ret;
+ 	int err;
+ 
++	if (dw9719->vio) {
++		ret = regulator_enable(dw9719->vio);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = regulator_enable(dw9719->regulator);
+-	if (ret)
++	if (ret) {
++		if (dw9719->vio)
++			regulator_disable(dw9719->vio);
+ 		return ret;
++	}
+ 
+ 	/*
+ 	 * Need 100us to transition from SHUTDOWN to STANDBY.
+@@ -367,6 +381,18 @@ static int dw9719_probe(struct i2c_client *client)
+ 
+ 	dw9719->dev = &client->dev;
+ 
++	/*
++	 * The I2C pull-ups of a camera-module bus are often on the sensor's I/O
++	 * rail: an optional "vio" supply keeps the bus usable while the sensor is off.
++	 */
++	dw9719->vio = devm_regulator_get_optional(&client->dev, "vio");
++	if (IS_ERR(dw9719->vio)) {
++		if (PTR_ERR(dw9719->vio) != -ENODEV)
++			return dev_err_probe(&client->dev, PTR_ERR(dw9719->vio),
++					     "getting vio regulator\n");
++		dw9719->vio = NULL;
++	}
++
+ 	dw9719->regulator = devm_regulator_get(&client->dev, "vdd");
+ 	if (IS_ERR(dw9719->regulator))
+ 		return dev_err_probe(&client->dev, PTR_ERR(dw9719->regulator),

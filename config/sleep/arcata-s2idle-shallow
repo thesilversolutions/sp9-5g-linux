@@ -1,0 +1,14 @@
+#!/bin/sh
+# /usr/lib/systemd/system-sleep/arcata-s2idle-shallow (old workaround; the image does not install it)
+# s2idle reset the tablet on about 1 in 6 suspends after the first one of a boot, always at suspend entry and with
+# no log, Wi-Fi on or off. With the CPUs' power-down idle state (state1: cpu-sleep-0-0 / cpu-sleep-1-0) disabled, the
+# cluster/system state (cluster-sleep-0, PSCI 0x4100c344, OSI mode) can't be reached: 20 of 20 RTC cycles resumed. Workaround: disable state1 for the suspend only, re-enable it after resume.
+case "$1" in
+pre)
+	for f in /sys/devices/system/cpu/cpu*/cpuidle/state1/disable; do echo 1 > "$f"; done
+	;;
+post)
+	for f in /sys/devices/system/cpu/cpu*/cpuidle/state1/disable; do echo 0 > "$f"; done
+	;;
+esac
+exit 0

@@ -1,0 +1,107 @@
+From 626782ca4dcc9586a0743ffcab1734a296dbcd10 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 19:03:39 +0000
+Subject: [PATCH 1/2] arcata: simple IPA again10=1.0, highlight roll-off in
+ shaders, AGC highlight protection
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ src/ipa/simple/algorithms/agc.cpp          | 19 +++++++++++++++++++
+ src/ipa/simple/soft_simple.cpp             |  3 ++-
+ src/libcamera/shaders/bayer_1x_packed.frag |  8 ++++++++
+ src/libcamera/shaders/bayer_unpacked.frag  |  8 ++++++++
+ 4 files changed, 37 insertions(+), 1 deletion(-)
+
+diff --git a/src/ipa/simple/algorithms/agc.cpp b/src/ipa/simple/algorithms/agc.cpp
+index 2f7e040..06825dd 100644
+--- a/src/ipa/simple/algorithms/agc.cpp
++++ b/src/ipa/simple/algorithms/agc.cpp
+@@ -7,6 +7,8 @@
+ 
+ #include "agc.h"
+ 
++#include <algorithm>
++
+ #include <stdint.h>
+ 
+ #include <libcamera/base/log.h>
+@@ -164,6 +166,23 @@ void Agc::process(IPAContext &context,
+ 	}
+ 
+ 	float exposureMSV = (denom == 0 ? 0 : static_cast<float>(num) / denom);
++
++	/*
++	 * Highlight protection: the MSV target is an average, so a dark foreground
++	 * lets a bright sky or window clip. If more than kClipFraction of the
++	 * samples are in the top histogram bin, treat the frame as too bright.
++	 */
++	static constexpr float kClipFraction = 0.04;
++	const unsigned int clipped = histogram[SwIspStats::kYHistogramSize - 1];
++	if (denom && static_cast<float>(clipped) / denom > kClipFraction) {
++		/* Darker than target: hold (don't brighten into more clipping). */
++		if (exposureMSV < kExposureOptimal - kExposureSatisfactory)
++			exposureMSV = kExposureOptimal;
++		else
++			exposureMSV = std::max(exposureMSV,
++					       kExposureOptimal + kExposureSatisfactory + 0.01f);
++	}
++
+ 	updateExposure(context, frameContext, exposureMSV);
+ }
+ 
+diff --git a/src/ipa/simple/soft_simple.cpp b/src/ipa/simple/soft_simple.cpp
+index 6bef597..54df912 100644
+--- a/src/ipa/simple/soft_simple.cpp
++++ b/src/ipa/simple/soft_simple.cpp
+@@ -227,7 +227,8 @@ int IPASoftSimple::configure(const IPAConfigInfo &configInfo)
+ 	if (camHelper_) {
+ 		context_.configuration.agc.againMin = camHelper_->gain(againMin);
+ 		context_.configuration.agc.againMax = camHelper_->gain(againMax);
+-		context_.configuration.agc.again10 = camHelper_->gain(1.0);
++		/* gain(1.0) converts gain *code* 1, not 1x (e.g. 1/128 on ov13858): AGC then never lowered exposure */
++		context_.configuration.agc.again10 = 1.0;
+ 		context_.configuration.agc.againMinStep =
+ 			(context_.configuration.agc.againMax -
+ 			 context_.configuration.agc.againMin) /
+diff --git a/src/libcamera/shaders/bayer_1x_packed.frag b/src/libcamera/shaders/bayer_1x_packed.frag
+index 23747f7..f05dcf5 100644
+--- a/src/libcamera/shaders/bayer_1x_packed.frag
++++ b/src/libcamera/shaders/bayer_1x_packed.frag
+@@ -271,6 +271,14 @@ void main(void)
+ 	rgb.g = (rin * ccm[1][0]) + (gin * ccm[1][1]) + (bin * ccm[1][2]);
+ 	rgb.b = (rin * ccm[2][0]) + (gin * ccm[2][1]) + (bin * ccm[2][2]);
+ 
++	/*
++	 * Highlight roll-off: a clipped sensor pixel has all channels at full scale; the combined
++	 * white-balance + colour matrix then pushes R/B past 1.0 and G below it, and the clamp
++	 * turns blown highlights magenta. Blend toward white as the input nears clipping.
++	 */
++	float inmax = max(max(rin, gin), bin) / max(1.0 - blacklevel.g, 0.5);
++	rgb = mix(rgb, vec3(max(max(rgb.r, rgb.g), max(rgb.b, 1.0))), smoothstep(0.90, 0.98, inmax));
++
+ 	/*
+ 	 * Contrast
+ 	 * contrastExp 0..2 contrast to 0..infinity; avoid actual infinity at tan(pi/2)
+diff --git a/src/libcamera/shaders/bayer_unpacked.frag b/src/libcamera/shaders/bayer_unpacked.frag
+index 1b85196..8305ceb 100644
+--- a/src/libcamera/shaders/bayer_unpacked.frag
++++ b/src/libcamera/shaders/bayer_unpacked.frag
+@@ -174,6 +174,14 @@ void main(void) {
+     rgb.g = (rin * ccm[1][0]) + (gin * ccm[1][1]) + (bin * ccm[1][2]);
+     rgb.b = (rin * ccm[2][0]) + (gin * ccm[2][1]) + (bin * ccm[2][2]);
+ 
++    /*
++     * Highlight roll-off: a clipped sensor pixel has all channels at full scale; the combined
++     * white-balance + colour matrix then pushes R/B past 1.0 and G below it, and the clamp
++     * turns blown highlights magenta. Blend toward white as the input nears clipping.
++     */
++    float inmax = max(max(rin, gin), bin) / max(1.0 - blacklevel.g, 0.5);
++    rgb = mix(rgb, vec3(max(max(rgb.r, rgb.g), max(rgb.b, 1.0))), smoothstep(0.90, 0.98, inmax));
++
+     /*
+      * Contrast
+      */
+-- 
+2.55.0
+

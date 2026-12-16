@@ -1,0 +1,471 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Fri, 20 Nov 2026 18:00:00 +0000
+Subject: [PATCH] arm64: dts: qcom: sc8280xp-microsoft-arcata: cameras
+
+Describe the three cameras, with values from the Windows camera driver
+package:
+
+- PM8008 camera PMIC on i2c11 (no interrupt, reset TLMM 24) with the
+  LDOs the cameras use;
+- rear OV13858 on cci1 bus 0 (0x10), csiphy2 4 lanes, PM8008 LDO1/4/5
+  plus LDO9_C as its second analog rail, MCLK2, reset TLMM 29;
+- the rear camera's DW9800 focus motor on the same bus (0x0c), linked
+  from the sensor with lens-focus. It answers only while the rear
+  camera's rails are up: vdd = LDO9_C, vio = PM8008 LDO4 (the sensor's
+  I/O rail, which carries the bus pull-ups);
+- front OV5693 on cci0 bus 1 (0x36), PM8008 LDO3/LDO6, MCLK3, reset
+  TLMM 15;
+- IR VD55G0 on cci2 bus 1 (0x60), PM8008 LDO2/LDO3/LDO7, MCLK4 24 MHz,
+  reset TLMM 7. Front and IR share csiphy3 as a 2+1 D-PHY combo
+  (endpoint@0 front, endpoint@1 IR);
+- the IR illuminator: PM8350C flash LED channel 1, 50 mA, named as the
+  IR camera's "illuminator" LED;
+- the two white camera indicator LEDs, used as Windows uses them: the
+  one next to the front camera (TLMM 109) is the privacy LED of the
+  front and the IR camera, the one next to the rear camera (TLMM 108)
+  that of the rear camera.
+
+Both front and rear sensors are mounted rotated by 180 degrees. The
+front and IR resets are driven low from boot: the two sensors share
+their I/O supply, and with the reset pins floating the front sensor's
+first probe timed out about one boot in three.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ .../dts/qcom/sc8280xp-microsoft-arcata.dts    | 390 ++++++++++++++++++
+ 1 file changed, 390 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+index 4cd8c937f..61cc583eb 100644
+--- a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+@@ -7,8 +7,10 @@
+ 
+ #include <dt-bindings/dma/qcom-gpi.h>
+ #include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/clock/qcom,sc8280xp-camcc.h>
+ #include <dt-bindings/input/gpio-keys.h>
+ #include <dt-bindings/input/input.h>
++#include <dt-bindings/leds/common.h>
+ #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+ 
+ #include "sc8280xp.dtsi"
+@@ -79,6 +81,33 @@ switch-lid {
+ 		};
+ 	};
+ 
++	leds {
++		compatible = "gpio-leds";
++
++		pinctrl-0 = <&cam_indicator_en>, <&cam_rear_indicator_en>;
++		pinctrl-names = "default";
++
++		/*
++		 * Camera indicator LEDs (Windows CAMP GpioIo 108/109). Windows lights the front one for the front
++		 * and the IR camera and the rear one for the rear camera.
++		 */
++		privacy_led: privacy-led {
++			function = LED_FUNCTION_INDICATOR;
++			color = <LED_COLOR_ID_WHITE>;
++			gpios = <&tlmm 109 GPIO_ACTIVE_HIGH>;
++			default-state = "off";
++			panic-indicator;
++		};
++
++		rear_privacy_led: rear-privacy-led {
++			function = LED_FUNCTION_INDICATOR;
++			function-enumerator = <1>;
++			color = <LED_COLOR_ID_WHITE>;
++			gpios = <&tlmm 108 GPIO_ACTIVE_HIGH>;
++			default-state = "off";
++		};
++	};
++
+ 	pmic-glink {
+ 		compatible = "qcom,sc8280xp-pmic-glink", "qcom,pmic-glink";
+ 
+@@ -489,6 +518,14 @@ vreg_l2c: ldo2 {
+ 			regulator-always-on;
+ 		};
+ 
++		/* rear camera second analog rail (Windows: LDO9_C 2.96 V in the OV13858 power-up) */
++		vreg_l9c: ldo9 {
++			regulator-name = "vreg_l9c";
++			regulator-min-microvolt = <2960000>;
++			regulator-max-microvolt = <2960000>;
++			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++		};
++
+ 		vreg_l12c: ldo12 {
+ 			regulator-name = "vreg_l12c";
+ 			regulator-min-microvolt = <1800000>;
+@@ -764,6 +801,29 @@ &pcie4_phy {
+ 	status = "okay";
+ };
+ 
++/*
++ * IR illuminator next to the IR camera: PM8350C flash LED channel 1 (channels 2-4 light nothing). Windows
++ * (qccamflash8280, IrLedCurrentMilliampere) pulses it at 700 mA; here it is lit continuously while the IR
++ * camera streams. 50 mA: a sweep with the sensor's auto exposure and a face at lap distance reached the same
++ * image brightness at 25, 50, 75 and 100 mA (median ~60/255, unlit 16) and fell short at 10 mA (median 25),
++ * so 25 mA is the lowest usable current and 50 mA leaves a factor of two for distance and exposure time.
++ */
++&pmc8280c {
++	led-controller@ee00 {
++		compatible = "qcom,pm8350c-flash-led", "qcom,spmi-flash-led";
++		reg = <0xee00>;
++
++		ir_led: led-0 {
++			function = LED_FUNCTION_FLASH;
++			color = <LED_COLOR_ID_IR>;
++			led-sources = <1>;
++			led-max-microamp = <50000>;
++			flash-max-microamp = <50000>;
++			flash-max-timeout-us = <100000>;
++		};
++	};
++};
++
+ &pmc8280c_lpg {
+ 	status = "okay";
+ };
+@@ -1124,7 +1184,337 @@ hastings_reg_en: hastings-reg-en-state {
+ 	};
+ };
+ 
++&i2c11 {
++	/* QUP1 SE3 ("IC12" in the DSDT): the camera PMIC, 100 kHz as in the DSDT */
++	clock-frequency = <100000>;
++
++	pinctrl-0 = <&i2c11_default>;
++	pinctrl-names = "default";
++
++	status = "okay";
++
++	/*
++	 * PM8008 camera PMIC (DSDT PML0, QCOM06D3, at 0x0c/0x0d; reset TLMM 24). No interrupt: neither the
++	 * DSDT nor Windows assigns one (the driver then registers only the regulators).
++	 * Supply inputs as on the X13s (same reference layout); only the rear camera's LDOs are declared,
++	 * at the voltages Windows sets (CAMS_RES_QRD.bin).
++	 */
++	pm8008: pmic@c {
++		compatible = "qcom,pm8008";
++		reg = <0xc>;
++
++		reset-gpios = <&tlmm 24 GPIO_ACTIVE_LOW>;
++
++		vdd-l1-l2-supply = <&vreg_s11b>;
++		vdd-l3-l4-supply = <&vreg_bob>;
++		vdd-l5-supply = <&vreg_bob>;
++		vdd-l6-supply = <&vreg_bob>;
++		vdd-l7-supply = <&vreg_bob>;
++
++		pinctrl-0 = <&pm8008_default>;
++		pinctrl-names = "default";
++
++		regulators {
++			vreg_l1q: ldo1 {
++				regulator-name = "vreg_l1q";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <1200000>;
++			};
++
++			vreg_l4q: ldo4 {
++				regulator-name = "vreg_l4q";
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
++			};
++
++			/* IR camera VCORE (Windows: 1.15 V; 1.2 V is the closest supported step) */
++			vreg_l2q: ldo2 {
++				regulator-name = "vreg_l2q";
++				regulator-min-microvolt = <1200000>;
++				regulator-max-microvolt = <1200000>;
++			};
++
++			vreg_l3q: ldo3 {
++				regulator-name = "vreg_l3q";
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
++			};
++
++			vreg_l5q: ldo5 {
++				regulator-name = "vreg_l5q";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
++			};
++
++			/* IR camera VANA */
++			vreg_l7q: ldo7 {
++				regulator-name = "vreg_l7q";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
++			};
++
++			vreg_l6q: ldo6 {
++				regulator-name = "vreg_l6q";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
++			};
++		};
++	};
++};
++
++&cci0 {
++	/* front camera on bus 1; bus 0 has no device but stays enabled (cci_reset() waits on master 0) */
++	status = "okay";
++};
++
++&cci0_i2c1 {
++	/*
++	 * Front camera: OV5693 (chip id 0x5690) at 0x36 (no answer at that address on cci0 bus 0 and cci2
++	 * bus 1); CSI on csiphy3, 2 lanes. PM8008 LDO3 1.8 V / LDO6 2.8 V, reset TLMM 15 and MCLK3 from
++	 * Windows' camera driver package. Mounted upside down.
++	 */
++	camera@36 {
++		compatible = "ovti,ov5693";
++		reg = <0x36>;
++
++		leds = <&privacy_led>;
++		led-names = "privacy";
++
++		reset-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
++
++		clocks = <&camcc CAMCC_MCLK3_CLK>;
++		clock-names = "xvclk";
++		assigned-clocks = <&camcc CAMCC_MCLK3_CLK>;
++		assigned-clock-rates = <19200000>;
++
++		dovdd-supply = <&vreg_l3q>;
++		avdd-supply = <&vreg_l6q>;
++
++		orientation = <0>;	/* front facing */
++		rotation = <180>;
++
++		port {
++			ov5693_ep: endpoint {
++				data-lanes = <1 2>;
++				link-frequencies = /bits/ 64 <419200000>;
++				remote-endpoint = <&csiphy3_front_ep>;
++			};
++		};
++	};
++};
++
++&cci1 {
++	/* only bus 0 (gpio10/11): cci1's bus-1 pins (gpio123/124) are the Surface SAM UART here */
++	pinctrl-0 = <&cci1_i2c0_default>;
++	pinctrl-1 = <&cci1_i2c0_sleep>;
++
++	status = "okay";
++};
++
++&cci1_i2c1 {
++	status = "disabled";
++};
++
++&cci1_i2c0 {
++	/*
++	 * Rear camera: OV13858 (chip id 0xd855) at 0x10; CSI on csiphy2, 4 lanes
++	 * (30 fps). Power/clock/reset from Windows' camera driver package.
++	 * Mounted upside down.
++	 */
++	/*
++	 * Rear focus motor (VCM driver): Dongwoon DW9800 (Windows sensor module: actuatorName dw9800) at 0x0c,
++	 * found by a read-only I2C scan: it answers only while the rear camera streams, so it runs
++	 * from the camera's supplies; vdd = LDO9_C 2.96 V (on only with the rear camera), vio = the sensor's
++	 * I/O rail (bus pull-ups). The sensor links to it with lens-focus.
++	 */
++	rear_vcm: vcm@c {
++		compatible = "dongwoon,dw9800k";
++		reg = <0x0c>;
++		vdd-supply = <&vreg_l9c>;
++		/* the bus pull-ups are on the rear sensor's I/O rail (dovdd): -110 without it */
++		vio-supply = <&vreg_l4q>;
++	};
++
++	camera@10 {
++		compatible = "ovti,ov13858";
++		reg = <0x10>;
++
++		leds = <&rear_privacy_led>;
++		led-names = "privacy";
++
++		/* focus motor: makes camss register its subdev node (/dev/v4l-subdevN, FOCUS_ABSOLUTE) */
++		lens-focus = <&rear_vcm>;
++
++		reset-gpios = <&tlmm 29 GPIO_ACTIVE_LOW>;
++
++		clocks = <&camcc CAMCC_MCLK2_CLK>;
++		assigned-clocks = <&camcc CAMCC_MCLK2_CLK>;
++		assigned-clock-rates = <19200000>;
++
++		dovdd-supply = <&vreg_l4q>;
++		avdd-supply = <&vreg_l5q>;
++		avdd2-supply = <&vreg_l9c>;
++		dvdd-supply = <&vreg_l1q>;
++
++		orientation = <1>;	/* rear facing */
++		rotation = <180>;
++
++		port {
++			ov13858_ep: endpoint {
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64 <540000000 270000000>;
++				remote-endpoint = <&csiphy2_lanes0123_ep>;
++			};
++		};
++	};
++};
++
++&cci2 {
++	/* only bus 1 (gpio12/13) is used */
++	pinctrl-0 = <&cci2_i2c1_default>;
++	pinctrl-1 = <&cci2_i2c1_sleep>;
++
++	status = "okay";
++};
++
++&cci2_i2c1 {
++	/*
++	 * IR camera (Windows Hello): ST VD55G0 (model id 0x4730) at 0x60. Power/clock/reset from the Windows
++	 * camera package (CAMI): reset TLMM 7, MCLK4 24 MHz, LDO2_Q VCORE, LDO3_Q VDDIO (shared with the front
++	 * camera), LDO7_Q VANA. MIPI: one data lane on the sensor's physical lane 2, into csiphy3 data lane 2 with
++	 * its clock on lane 3 - a 2+1 D-PHY combo with the front camera (Windows: laneAssign 0x2, isComboMode 1).
++	 */
++	camera@60 {
++		compatible = "st,vd55g0";
++		reg = <0x60>;
++
++		reset-gpios = <&tlmm 7 GPIO_ACTIVE_LOW>;
++
++		clocks = <&camcc CAMCC_MCLK4_CLK>;
++		assigned-clocks = <&camcc CAMCC_MCLK4_CLK>;
++		assigned-clock-rates = <24000000>;
++
++		VCORE-supply = <&vreg_l2q>;
++		VDDIO-supply = <&vreg_l3q>;
++		VANA-supply = <&vreg_l7q>;
++
++		/*
++		 * IR illuminator, on while the IR camera streams, and the white privacy LED next to the
++		 * front camera, so that a face scan is visible (the IR light itself is not).
++		 */
++		leds = <&ir_led>, <&privacy_led>;
++		led-names = "illuminator", "privacy";
++
++		port {
++			vd55g0_ep: endpoint {
++				clock-lanes = <0>;
++				data-lanes = <2>;
++				remote-endpoint = <&csiphy3_ir_ep>;
++			};
++		};
++	};
++};
++
++&camss {
++	vdda-phy-supply = <&vreg_l6d>;
++	vdda-pll-supply = <&vreg_l4d>;
++
++	status = "okay";
++
++	ports {
++		port@2 {
++			csiphy2_lanes0123_ep: endpoint@0 {
++				reg = <0>;
++				clock-lanes = <7>;
++				data-lanes = <0 1 2 3>;
++				remote-endpoint = <&ov13858_ep>;
++			};
++		};
++
++		port@3 {
++			/*
++			 * Front and IR camera share csiphy3 as a 2+1 D-PHY combo: endpoint@0 front on data
++			 * lanes 0/1 + the clock lane, endpoint@1 IR on data lane 2 with its clock on lane 3.
++			 * One of them streams at a time.
++			 */
++			csiphy3_front_ep: endpoint@0 {
++				reg = <0>;
++				clock-lanes = <7>;
++				data-lanes = <0 1>;
++				remote-endpoint = <&ov5693_ep>;
++			};
++
++			csiphy3_ir_ep: endpoint@1 {
++				reg = <1>;
++				clock-lanes = <3>;
++				data-lanes = <2>;
++				remote-endpoint = <&vd55g0_ep>;
++			};
++		};
++	};
++};
++
+ &tlmm {
++	/*
++	 * rear (MCLK2, reset 29), front (MCLK3, reset 15) and IR (MCLK4, reset 7) camera pins: claimed by tlmm
++	 * itself. The front and IR resets are driven low from boot: the two sensors share their I/O
++	 * supply (PM8008 LDO3), so one can see it come up while its reset pin still floats.
++	 */
++	pinctrl-0 = <&cam_mclk2_default>, <&cam_rear_default>, <&cam_mclk3_default>, <&cam_front_default>,
++		    <&cam_mclk4_default>, <&cam_ir_default>;
++	pinctrl-names = "default";
++
++	cam_front_default: cam-front-default-state {
++		pins = "gpio15";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++		output-low;
++	};
++
++	cam_ir_default: cam-ir-default-state {
++		pins = "gpio7";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++		output-low;
++	};
++
++	cam_indicator_en: cam-indicator-en-state {
++		pins = "gpio109";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_rear_indicator_en: cam-rear-indicator-en-state {
++		pins = "gpio108";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	cam_rear_default: cam-rear-default-state {
++		pins = "gpio29";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	i2c11_default: i2c11-default-state {
++		pins = "gpio18", "gpio19";
++		function = "qup11";
++		drive-strength = <16>;
++		bias-disable;
++	};
++
++	pm8008_default: pm8008-default-state {
++		pins = "gpio24";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
+ 	/*
+ 	 * Not known to be needed: the Windows audio device (DSDT \_SB.ADSP.ADCM.AUCD) claims GPIOs 106, 178,
+ 	 * 179, 97 and 98 as outputs (16 mA). 178/179 are the WSA883x SD_N; 97, 98 and 106 are otherwise

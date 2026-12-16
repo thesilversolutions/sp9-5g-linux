@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 23:44:11 +0000
+Subject: [PATCH] media: i2c: vd55g0: light an optional illuminator LED while
+ streaming
+
+An LED class device named "illuminator" in the sensor's leds/led-names
+properties (e.g. an IR LED on a PMIC flash channel) is set to its
+maximum brightness at stream start and switched off at stream stop.
+The LED is looked up at the first stream start rather than at probe,
+so the camera does not depend on the LED driver being present.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/i2c/vd55g0.c | 43 ++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 43 insertions(+)
+
+diff --git a/drivers/media/i2c/vd55g0.c b/drivers/media/i2c/vd55g0.c
+index 31b3bc320..9680128d1 100644
+--- a/drivers/media/i2c/vd55g0.c
++++ b/drivers/media/i2c/vd55g0.c
+@@ -12,6 +12,7 @@
+ #include <linux/gpio/consumer.h>
+ #include <linux/i2c.h>
+ #include <linux/iopoll.h>
++#include <linux/leds.h>
+ #include <linux/module.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+@@ -298,6 +299,8 @@ struct vd55g0_dev {
+ 	struct v4l2_ctrl *pattern_ctrl;
+ 	struct v4l2_ctrl *slave_ctrl;
+ 	struct v4l2_ctrl *expo_ctrl;
++	/* optional scene illuminator (DT: leds + led-names = "illuminator"), lit while streaming */
++	struct led_classdev *illuminator;
+ 	bool streaming;
+ 	struct v4l2_mbus_framefmt fmt;
+ 	const struct vd55g0_mode_info *current_mode;
+@@ -954,6 +957,36 @@ static int vd55g0_set_gpios(struct vd55g0_dev *sensor)
+ 	return ret;
+ }
+ 
++/*
++ * Optional scene illuminator: an LED class device (e.g. an IR LED on a PMIC flash channel) named
++ * "illuminator" in the sensor's "leds"/"led-names" properties. It is lit at its maximum brightness
++ * (limited by the LED's own led-max-microamp) while the sensor streams. The LED is looked up at the
++ * first stream start, not at probe, so that the camera does not depend on the LED driver.
++ */
++static void vd55g0_set_illuminator(struct vd55g0_dev *sensor, bool on)
++{
++#if IS_REACHABLE(CONFIG_LEDS_CLASS)
++	struct device *dev = &sensor->i2c_client->dev;
++	struct led_classdev *led;
++
++	if (!sensor->illuminator) {
++		if (!on || !device_property_present(dev, "leds"))
++			return;
++
++		led = led_get(dev, "illuminator");
++		if (IS_ERR(led)) {
++			dev_warn_ratelimited(dev, "illuminator LED not available (%ld)\n",
++					     PTR_ERR(led));
++			return;
++		}
++		sensor->illuminator = led;
++	}
++
++	led_set_brightness(sensor->illuminator,
++			   on ? sensor->illuminator->max_brightness : LED_OFF);
++#endif
++}
++
+ static int vd55g0_stream_enable(struct vd55g0_dev *sensor)
+ {
+ 	struct i2c_client *client = v4l2_get_subdevdata(&sensor->sd);
+@@ -1001,6 +1034,8 @@ static int vd55g0_stream_enable(struct vd55g0_dev *sensor)
+ 	if (ret)
+ 		goto err_rpm_put;
+ 
++	vd55g0_set_illuminator(sensor, true);
++
+ 	return 0;
+ 
+ err_rpm_put:
+@@ -1028,6 +1063,8 @@ static int vd55g0_stream_disable(struct vd55g0_dev *sensor)
+ 	/* Keep exposure values for next cold start boot */
+ 	vd55g0_save_exposure(sensor);
+ 
++	vd55g0_set_illuminator(sensor, false);
++
+ 	ret = vd55g0_write_reg(sensor, VD55G0_REG_STREAMING,
+ 			       VD55G0_STREAMING_STOP_STREAM, NULL);
+ 	if (ret)
+@@ -2070,6 +2107,12 @@ static void vd55g0_remove(struct i2c_client *client)
+ 	struct vd55g0_dev *sensor = to_vd55g0_dev(sd);
+ 
+ 	v4l2_async_unregister_subdev(&sensor->sd);
++#if IS_REACHABLE(CONFIG_LEDS_CLASS)
++	if (sensor->illuminator) {
++		led_set_brightness(sensor->illuminator, LED_OFF);
++		led_put(sensor->illuminator);
++	}
++#endif
+ 	mutex_destroy(&sensor->lock);
+ 	media_entity_cleanup(&sensor->sd.entity);
+ 

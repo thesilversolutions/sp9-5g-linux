@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Sat, 21 Nov 2026 21:35:25 +0000
+Subject: [PATCH] media: i2c: dw9719: power the motor only while a client
+ positions the lens
+
+Powering up in open() kept the VCM and its supplies on permanently,
+because a camera stack that enumerates subdevs (libcamera in
+WirePlumber) holds every subdev open.
+
+Take the runtime PM reference on the first FOCUS_ABSOLUTE write > 0 and
+hold it (a VCM needs coil current to hold focus); release it on
+FOCUS_ABSOLUTE = 0 or when the owning process closes its last handle.
+Open handles are counted per process, because the focus writer and a
+passive opener can be the same process. FOCUS_ABSOLUTE gets
+V4L2_CTRL_FLAG_EXECUTE_ON_WRITE: after a release the cached value stays,
+and a new client writing that same value must still power the motor.
+System suspend still powers the motor down through the runtime PM ops.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/i2c/dw9719.c | 100 +++++++++++++++++++++++++++++++------
+ 1 file changed, 85 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/media/i2c/dw9719.c b/drivers/media/i2c/dw9719.c
+index 5b2c6ec50..a889a0229 100644
+--- a/drivers/media/i2c/dw9719.c
++++ b/drivers/media/i2c/dw9719.c
+@@ -10,6 +10,8 @@
+ 
+ #include <linux/delay.h>
+ #include <linux/i2c.h>
++#include <linux/mutex.h>
++#include <linux/sched.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/types.h>
+@@ -96,6 +98,22 @@ struct dw9719_device {
+ 		struct v4l2_ctrl_handler handler;
+ 		struct v4l2_ctrl *focus;
+ 	} ctrls;
++
++	/*
++	 * Power is held only while a client actually positions the lens: taken on the
++	 * first FOCUS_ABSOLUTE write > 0, released on FOCUS_ABSOLUTE = 0 or when the
++	 * owning process closes its last handle. A passive open (e.g. a camera stack
++	 * enumerating subdevs and keeping them open) never powers the motor. Open
++	 * handles are counted per process because the focus writer and a passive
++	 * opener can be the same process (PipeWire).
++	 */
++	struct mutex pm_lock;
++	bool held;
++	pid_t owner;
++	struct {
++		pid_t tgid;
++		unsigned int n;
++	} openers[16];
+ };
+ 
+ static int dw9719_power_down(struct dw9719_device *dw9719)
+@@ -250,22 +268,28 @@ static int dw9719_set_ctrl(struct v4l2_ctrl *ctrl)
+ 	struct dw9719_device *dw9719 = container_of(ctrl->handler,
+ 						    struct dw9719_device,
+ 						    ctrls.handler);
+-	int ret;
++	int ret = 0;
+ 
+-	/* Only apply changes to the controls if the device is powered up */
+-	if (!pm_runtime_get_if_in_use(dw9719->dev))
+-		return 0;
++	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
++		return -EINVAL;
+ 
+-	switch (ctrl->id) {
+-	case V4L2_CID_FOCUS_ABSOLUTE:
++	mutex_lock(&dw9719->pm_lock);
++	if (ctrl->val > 0 && !dw9719->held) {
++		/* resume ramps the lens up to ctrl->val */
++		ret = pm_runtime_resume_and_get(dw9719->dev);
++		if (ret)
++			goto out;
++		dw9719->held = true;
++		dw9719->owner = current->tgid;
++	}
++	if (dw9719->held)
+ 		ret = dw9719_t_focus_abs(dw9719, ctrl->val);
+-		break;
+-	default:
+-		ret = -EINVAL;
++	if (ctrl->val == 0 && dw9719->held) {
++		dw9719->held = false;
++		pm_runtime_put_autosuspend(dw9719->dev);
+ 	}
+-
+-	pm_runtime_put(dw9719->dev);
+-
++out:
++	mutex_unlock(&dw9719->pm_lock);
+ 	return ret;
+ }
+ 
+@@ -322,13 +346,48 @@ static int dw9719_resume(struct device *dev)
+ 
+ static int dw9719_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
+ {
+-	return pm_runtime_resume_and_get(sd->dev);
++	struct dw9719_device *dw9719 = to_dw9719_device(sd);
++	pid_t tgid = current->tgid;
++	int i, free = -1;
++
++	mutex_lock(&dw9719->pm_lock);
++	for (i = 0; i < ARRAY_SIZE(dw9719->openers); i++) {
++		if (dw9719->openers[i].n && dw9719->openers[i].tgid == tgid) {
++			dw9719->openers[i].n++;
++			goto out;
++		}
++		if (!dw9719->openers[i].n && free < 0)
++			free = i;
++	}
++	if (free >= 0) {
++		dw9719->openers[free].tgid = tgid;
++		dw9719->openers[free].n = 1;
++	}
++	/* (table full: this process is just not tracked; FOCUS = 0 still releases) */
++out:
++	mutex_unlock(&dw9719->pm_lock);
++	return 0;
+ }
+ 
+ static int dw9719_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
+ {
+-	pm_runtime_put_autosuspend(sd->dev);
+-
++	struct dw9719_device *dw9719 = to_dw9719_device(sd);
++	pid_t tgid = current->tgid;
++	int i;
++
++	mutex_lock(&dw9719->pm_lock);
++	for (i = 0; i < ARRAY_SIZE(dw9719->openers); i++) {
++		if (dw9719->openers[i].n && dw9719->openers[i].tgid == tgid) {
++			if (--dw9719->openers[i].n == 0 && dw9719->held &&
++			    dw9719->owner == tgid) {
++				/* the owner's last handle: let go (suspend parks the lens) */
++				dw9719->held = false;
++				pm_runtime_put_autosuspend(dw9719->dev);
++			}
++			break;
++		}
++	}
++	mutex_unlock(&dw9719->pm_lock);
+ 	return 0;
+ }
+ 
+@@ -348,6 +407,13 @@ static int dw9719_init_controls(struct dw9719_device *dw9719)
+ 						V4L2_CID_FOCUS_ABSOLUTE, 0,
+ 						DW9719_MAX_FOCUS_POS, 1, 0);
+ 
++	/*
++	 * Power follows FOCUS writes (see dw9719_set_ctrl): a new client writing the
++	 * cached value after a release must still reach s_ctrl and power the motor.
++	 */
++	if (dw9719->ctrls.focus)
++		dw9719->ctrls.focus->flags |= V4L2_CTRL_FLAG_EXECUTE_ON_WRITE;
++
+ 	if (dw9719->ctrls.handler.error) {
+ 		dev_err(dw9719->dev, "Error initialising v4l2 ctrls\n");
+ 		ret = dw9719->ctrls.handler.error;
+@@ -373,6 +439,10 @@ static int dw9719_probe(struct i2c_client *client)
+ 	if (!dw9719)
+ 		return -ENOMEM;
+ 
++	ret = devm_mutex_init(&client->dev, &dw9719->pm_lock);
++	if (ret)
++		return ret;
++
+ 	dw9719->model = (enum dw9719_model)(uintptr_t)i2c_get_match_data(client);
+ 
+ 	dw9719->regmap = devm_cci_regmap_init_i2c(client, 8);

@@ -1,0 +1,256 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 01:51:24 +0000
+Subject: [PATCH] clk: qcom: camcc-sc8280xp: restore state after power collapse
+
+Like the display clock controller, the camera clock controller sits in the
+MMCX domain and is reset when the SoC reaches CX/MMCX power collapse in
+system suspend. After such a resume the first camera start fails with
+"camcc_pll0 failed to enable!" and camss "clock enable failed: -110", and
+the cameras stay dead until reboot.
+
+Save the PLL L/alpha and the RCG configuration at system suspend and
+restore them at resume when the PLL registers read back as reset.
+titan_top is ALWAYS_ON (previous patch), so genpd never re-enables it: if
+the collapse switched it off, request it on again and warn if it does not
+come up.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/clk/qcom/camcc-sc8280xp.c | 203 ++++++++++++++++++++++++++++++
+ 1 file changed, 203 insertions(+)
+
+diff --git a/drivers/clk/qcom/camcc-sc8280xp.c b/drivers/clk/qcom/camcc-sc8280xp.c
+index c50cacb45..5eef53b17 100644
+--- a/drivers/clk/qcom/camcc-sc8280xp.c
++++ b/drivers/clk/qcom/camcc-sc8280xp.c
+@@ -2987,11 +2987,212 @@ static const struct of_device_id camcc_sc8280xp_match_table[] = {
+ };
+ MODULE_DEVICE_TABLE(of, camcc_sc8280xp_match_table);
+ 
++/*
++ * The camera clock controller sits in the MMCX domain. When the SoC reaches CX/MMCX power collapse in system
++ * suspend, the block is reset: the PLLs come back unconfigured (camcc_pll0 then fails to lock: "camcc_pll0
++ * failed to enable!") and the RCGs return to their reset values. The clock framework only programs the PLLs
++ * at probe and an RCG on a rate change, so the cameras stay dead until reboot.
++ *
++ * Save the live PLL L/alpha and the RCG configuration at system suspend, and restore them at resume when the
++ * PLL registers show that the block lost its state. Same approach as the display clock controller.
++ */
++static struct clk_rcg2 * const camcc_sc8280xp_rcgs[] = {
++	&camcc_bps_clk_src,
++	&camcc_camnoc_axi_clk_src,
++	&camcc_cci_0_clk_src,
++	&camcc_cci_1_clk_src,
++	&camcc_cci_2_clk_src,
++	&camcc_cci_3_clk_src,
++	&camcc_cphy_rx_clk_src,
++	&camcc_csi0phytimer_clk_src,
++	&camcc_csi1phytimer_clk_src,
++	&camcc_csi2phytimer_clk_src,
++	&camcc_csi3phytimer_clk_src,
++	&camcc_fast_ahb_clk_src,
++	&camcc_icp_clk_src,
++	&camcc_ife_0_clk_src,
++	&camcc_ife_0_csid_clk_src,
++	&camcc_ife_1_clk_src,
++	&camcc_ife_1_csid_clk_src,
++	&camcc_ife_2_clk_src,
++	&camcc_ife_2_csid_clk_src,
++	&camcc_ife_3_clk_src,
++	&camcc_ife_3_csid_clk_src,
++	&camcc_ife_lite_0_clk_src,
++	&camcc_ife_lite_0_csid_clk_src,
++	&camcc_ife_lite_1_clk_src,
++	&camcc_ife_lite_1_csid_clk_src,
++	&camcc_ife_lite_2_clk_src,
++	&camcc_ife_lite_2_csid_clk_src,
++	&camcc_ife_lite_3_clk_src,
++	&camcc_ife_lite_3_csid_clk_src,
++	&camcc_ipe_0_clk_src,
++	&camcc_jpeg_clk_src,
++	&camcc_lrme_clk_src,
++	&camcc_mclk0_clk_src,
++	&camcc_mclk1_clk_src,
++	&camcc_mclk2_clk_src,
++	&camcc_mclk3_clk_src,
++	&camcc_mclk4_clk_src,
++	&camcc_mclk5_clk_src,
++	&camcc_mclk6_clk_src,
++	&camcc_mclk7_clk_src,
++	&camcc_sleep_clk_src,
++	&camcc_slow_ahb_clk_src,
++	&camcc_xo_clk_src,
++};
++
++static struct clk_alpha_pll * const camcc_sc8280xp_plls[] = {
++	&camcc_pll0, &camcc_pll1, &camcc_pll2, &camcc_pll3,
++	&camcc_pll4, &camcc_pll5, &camcc_pll6, &camcc_pll7,
++};
++
++static const struct alpha_pll_config * const camcc_sc8280xp_pll_configs[] = {
++	&camcc_pll0_config, &camcc_pll1_config, &camcc_pll2_config, &camcc_pll3_config,
++	&camcc_pll4_config, &camcc_pll5_config, &camcc_pll6_config, &camcc_pll7_config,
++};
++
++#define CAMCC_RCG_CMD_UPDATE		BIT(0)
++#define CAMCC_RCG_CFG			0x4
++#define CAMCC_RCG_M			0x8	/* M, N, D follow CFG only when mnd_width != 0 */
++#define CAMCC_TITAN_TOP_GDSCR		0xc1bc
++#define CAMCC_GDSC_SW_COLLAPSE		BIT(0)
++#define CAMCC_GDSC_RETAIN_FF_ENABLE	BIT(11)
++#define CAMCC_GDSC_PWR_ON		BIT(31)
++
++struct camcc_sc8280xp_ctx {
++	struct regmap *regmap;
++	u32 pll_l[ARRAY_SIZE(camcc_sc8280xp_plls)];
++	u32 pll_alpha[ARRAY_SIZE(camcc_sc8280xp_plls)];
++	u32 rcg_regs[ARRAY_SIZE(camcc_sc8280xp_rcgs)][4];	/* CFG, M, N, D */
++	bool saved;
++};
++
++static int camcc_sc8280xp_suspend(struct device *dev)
++{
++	struct camcc_sc8280xp_ctx *ctx = dev_get_drvdata(dev);
++	struct regmap *regmap = ctx->regmap;
++	unsigned int i, j;
++
++	ctx->saved = false;
++	if (pm_runtime_resume_and_get(dev))
++		return 0;
++
++	for (i = 0; i < ARRAY_SIZE(camcc_sc8280xp_plls); i++) {
++		const struct clk_alpha_pll *pll = camcc_sc8280xp_plls[i];
++
++		regmap_read(regmap, pll->offset + pll->regs[PLL_OFF_L_VAL], &ctx->pll_l[i]);
++		regmap_read(regmap, pll->offset + pll->regs[PLL_OFF_ALPHA_VAL], &ctx->pll_alpha[i]);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(camcc_sc8280xp_rcgs); i++) {
++		const struct clk_rcg2 *rcg = camcc_sc8280xp_rcgs[i];
++
++		regmap_read(regmap, rcg->cmd_rcgr + CAMCC_RCG_CFG, &ctx->rcg_regs[i][0]);
++		if (rcg->mnd_width)
++			for (j = 1; j < 4; j++)
++				regmap_read(regmap, rcg->cmd_rcgr + CAMCC_RCG_M + 4 * (j - 1),
++					    &ctx->rcg_regs[i][j]);
++	}
++
++	ctx->saved = true;
++	pm_runtime_put_sync(dev);
++
++	return 0;
++}
++
++static int camcc_sc8280xp_resume(struct device *dev)
++{
++	struct camcc_sc8280xp_ctx *ctx = dev_get_drvdata(dev);
++	struct regmap *regmap = ctx->regmap;
++	unsigned int i, j, val, gdscr;
++	bool lost = false;
++
++	if (!ctx->saved || pm_runtime_resume_and_get(dev))
++		return 0;
++
++	for (i = 0; i < ARRAY_SIZE(camcc_sc8280xp_plls); i++) {
++		const struct clk_alpha_pll *pll = camcc_sc8280xp_plls[i];
++
++		regmap_read(regmap, pll->offset + pll->regs[PLL_OFF_L_VAL], &val);
++		if (ctx->pll_l[i] && !val)
++			lost = true;
++	}
++
++	if (!lost)
++		goto out;
++
++	regmap_read(regmap, CAMCC_TITAN_TOP_GDSCR, &gdscr);
++	dev_dbg(dev, "state lost in power collapse, restoring (titan_top GDSCR %08x)\n", gdscr);
++
++	for (i = 0; i < ARRAY_SIZE(camcc_sc8280xp_plls); i++) {
++		struct clk_alpha_pll *pll = camcc_sc8280xp_plls[i];
++
++		if (pll == &camcc_pll2)
++			clk_zonda_pll_configure(pll, regmap, camcc_sc8280xp_pll_configs[i]);
++		else
++			clk_lucid_pll_configure(pll, regmap, camcc_sc8280xp_pll_configs[i]);
++		if (ctx->pll_l[i]) {
++			regmap_write(regmap, pll->offset + pll->regs[PLL_OFF_L_VAL], ctx->pll_l[i]);
++			regmap_write(regmap, pll->offset + pll->regs[PLL_OFF_ALPHA_VAL], ctx->pll_alpha[i]);
++		}
++	}
++
++	/* Keep some clocks always-on, as at probe */
++	qcom_branch_set_clk_en(regmap, 0xc1e4); /* CAMCC_GDSC_CLK */
++
++	for (i = 0; i < ARRAY_SIZE(camcc_sc8280xp_rcgs); i++) {
++		const struct clk_rcg2 *rcg = camcc_sc8280xp_rcgs[i];
++
++		regmap_write(regmap, rcg->cmd_rcgr + CAMCC_RCG_CFG, ctx->rcg_regs[i][0]);
++		if (rcg->mnd_width)
++			for (j = 1; j < 4; j++)
++				regmap_write(regmap, rcg->cmd_rcgr + CAMCC_RCG_M + 4 * (j - 1),
++					     ctx->rcg_regs[i][j]);
++		regmap_update_bits(regmap, rcg->cmd_rcgr, CAMCC_RCG_CMD_UPDATE, CAMCC_RCG_CMD_UPDATE);
++		if (regmap_read_poll_timeout(regmap, rcg->cmd_rcgr, val,
++					     !(val & CAMCC_RCG_CMD_UPDATE), 1, 500))
++			dev_warn(dev, "%s: RCG update did not complete\n",
++				 clk_hw_get_name(&rcg->clkr.hw));
++	}
++
++	/*
++	 * titan_top is ALWAYS_ON (it does not power up again once off, see titan_top_gdsc), so genpd never
++	 * re-enables it. If the collapse switched it off, request it on again and report the result.
++	 * CAMCC_GDSC_CLK was re-enabled above, before this: titan_top got stuck when that clock was off.
++	 */
++	if (gdscr & CAMCC_GDSC_SW_COLLAPSE || !(gdscr & CAMCC_GDSC_PWR_ON)) {
++		/* As gdsc_enable() would: RETAIN_FF is reset by the collapse too (titan_top is RETAIN_FF_ENABLE) */
++		regmap_update_bits(regmap, CAMCC_TITAN_TOP_GDSCR,
++				   CAMCC_GDSC_SW_COLLAPSE | CAMCC_GDSC_RETAIN_FF_ENABLE,
++				   CAMCC_GDSC_RETAIN_FF_ENABLE);
++		if (regmap_read_poll_timeout(regmap, CAMCC_TITAN_TOP_GDSCR, val,
++					     val & CAMCC_GDSC_PWR_ON, 1, 2000))	/* gdsc.c STATUS_POLL_TIMEOUT_US */
++			dev_warn(dev, "titan_top did not power up after power collapse (GDSCR %08x -> %08x)\n",
++				 gdscr, val);
++	}
++
++out:
++	pm_runtime_put_sync(dev);
++
++	return 0;
++}
++
++static const struct dev_pm_ops camcc_sc8280xp_pm_ops = {
++	SYSTEM_SLEEP_PM_OPS(camcc_sc8280xp_suspend, camcc_sc8280xp_resume)
++};
++
+ static int camcc_sc8280xp_probe(struct platform_device *pdev)
+ {
++	struct camcc_sc8280xp_ctx *ctx;
+ 	struct regmap *regmap;
+ 	int ret;
+ 
++	ctx = devm_kzalloc(&pdev->dev, sizeof(*ctx), GFP_KERNEL);
++	if (!ctx)
++		return -ENOMEM;
++	platform_set_drvdata(pdev, ctx);
++
+ 	ret = devm_pm_runtime_enable(&pdev->dev);
+ 	if (ret)
+ 		return ret;
+@@ -3005,6 +3206,7 @@ static int camcc_sc8280xp_probe(struct platform_device *pdev)
+ 		ret = PTR_ERR(regmap);
+ 		goto err_put_rpm;
+ 	}
++	ctx->regmap = regmap;
+ 
+ 	clk_lucid_pll_configure(&camcc_pll0, regmap, &camcc_pll0_config);
+ 	clk_lucid_pll_configure(&camcc_pll1, regmap, &camcc_pll1_config);
+@@ -3039,6 +3241,7 @@ static struct platform_driver camcc_sc8280xp_driver = {
+ 	.driver = {
+ 		.name = "camcc-sc8280xp",
+ 		.of_match_table = camcc_sc8280xp_match_table,
++		.pm = pm_sleep_ptr(&camcc_sc8280xp_pm_ops),
+ 	},
+ };
+ 

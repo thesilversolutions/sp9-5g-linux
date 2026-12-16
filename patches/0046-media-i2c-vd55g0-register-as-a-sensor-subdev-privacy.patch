@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Thu, 12 Nov 2026 19:08:45 +0000
+Subject: [PATCH] media: i2c: vd55g0: register as a sensor subdev (privacy LED)
+
+Register with v4l2_async_register_subdev_sensor() instead of
+v4l2_async_register_subdev(). The sensor variant also looks up an
+optional privacy LED (leds / led-names = "privacy"), which the V4L2 core
+lights around s_stream. An IR camera used for face login can then show
+that it is on; its IR illuminator is invisible.
+
+The system-suspend path stops the stream without going through the
+core, so it switches the privacy LED off itself; otherwise the LED is
+lit again after resume with the sensor off.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/i2c/vd55g0.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/vd55g0.c b/drivers/media/i2c/vd55g0.c
+index 68d435b35..cd5007e75 100644
+--- a/drivers/media/i2c/vd55g0.c
++++ b/drivers/media/i2c/vd55g0.c
+@@ -2077,7 +2077,8 @@ static int vd55g0_probe(struct i2c_client *client)
+ 	pm_runtime_enable(dev);
+ 	pm_runtime_idle(dev);
+ 
+-	ret = v4l2_async_register_subdev(&sensor->sd);
++	/* the _sensor variant also picks up an optional privacy LED (leds / led-names = "privacy") */
++	ret = v4l2_async_register_subdev_sensor(&sensor->sd);
+ 	if (ret) {
+ 		dev_err(&client->dev, "async subdev register failed %d", ret);
+ 		goto error_pm_runtime;
+@@ -2161,6 +2162,14 @@ static int __maybe_unused vd55g0_suspend(struct device *dev)
+ 		dev_info(dev, "system suspend while streaming: stream stopped, it is not restarted on resume\n");
+ 		vd55g0_stream_disable(sensor);
+ 		sensor->streaming = false;
++#if IS_REACHABLE(CONFIG_LEDS_CLASS)
++		/*
++		 * The V4L2 core lights the privacy LED around s_stream; this stop bypasses it, so
++		 * switch the LED off here (otherwise it is lit again after resume, with the sensor off).
++		 */
++		if (!IS_ERR_OR_NULL(sd->privacy_led))
++			led_set_brightness(sd->privacy_led, LED_OFF);
++#endif
+ 	}
+ 	mutex_unlock(&sensor->lock);
+ 

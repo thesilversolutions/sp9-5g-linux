@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: CC0-1.0
+# arcata (Surface Pro 9 5G) front ov5693 tuning for the libcamera 0.7 soft ISP (simple pipeline).
+# Colour correction matrices from the Surface Windows camera tuning for this module
+# (com.surface.tuned.ffc_ov5693.bin, mod_cc13 CCT data; the file has one set). Windows' CCT ranges: 2000-2300 K,
+# 2600-3000 K, 3600-4300 K, 4700-10000 K -> ct 2200 / 2800 / 4000 / 6500 here. Only the matrices (numbers) are
+# used; no Windows file is shipped. Same method as the rear (ov13858.yaml).
+# Indoor test: colours very close to the real scene side by side.
+# Black level stays automatic: a fixed 4096 (64 @ 10 bit) left a yellow cast with the grey-world AWB.
+# Install: /usr/share/libcamera/ipa/simple/ (config/camera/install-arcata-camera.sh). Test without installing:
+#   LIBCAMERA_IPA_CONFIG_PATH=<repo>/config/camera cam -c <n> ...
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+  - Awb:
+  - Ccm:
+      ccms:
+        - ct: 2200
+          ccm: [ 1.367,  0.061, -0.428,
+                -0.370,  1.864, -0.493,
+                -0.439,  0.123,  1.317 ]
+        - ct: 2800
+          ccm: [ 1.238, -0.252,  0.014,
+                -0.348,  1.225,  0.123,
+                -0.141, -0.796,  1.938 ]
+        - ct: 4000
+          ccm: [ 1.711, -0.788,  0.077,
+                -0.245,  1.438, -0.193,
+                 0.097, -1.139,  2.042 ]
+        - ct: 6500
+          ccm: [ 2.087, -1.204,  0.116,
+                -0.209,  1.544, -0.336,
+                 0.209, -1.225,  2.015 ]
+  - Adjust:
+  - Agc:
+...

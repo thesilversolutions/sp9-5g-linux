@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jizhou Tong <fqwqf@fqwqf.xyz>
+Date: Tue, 13 Oct 2026 03:11:00 +0000
+Subject: [PATCH] HID: spi-hid: propagate reset assertion errors during
+ initialization
+
+Stop initialization if the platform cannot assert reset. Powering up and
+enabling the IRQ after a failed reset assertion can leave the device in
+an unknown state while probe reports success.
+
+Return the platform error unchanged from spi_hid_dev_init(). The
+non-panel-follower probe path propagates it through spi_hid_core_probe()
+to the OF or ACPI frontend, failing probe before power-up or IRQ
+enablement.
+
+Signed-off-by: Jizhou Tong <fqwqf@fqwqf.xyz>
+---
+ drivers/hid/spi-hid/spi-hid-core.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/hid/spi-hid/spi-hid-core.c b/drivers/hid/spi-hid/spi-hid-core.c
+index 106e92b71..1aae7863e 100644
+--- a/drivers/hid/spi-hid/spi-hid-core.c
++++ b/drivers/hid/spi-hid/spi-hid-core.c
+@@ -1524,7 +1524,11 @@ static int spi_hid_dev_init(struct spi_hid *shid)
+ 
+ 	guard(mutex)(&shid->power_lock);
+ 
+-	shid->ops->assert_reset(shid->ops);
++	error = shid->ops->assert_reset(shid->ops);
++	if (error) {
++		dev_err(dev, "failed to assert reset: %d\n", error);
++		return error;
++	}
+ 
+ 	shid->ops->sleep_minimal_reset_delay(shid->ops);
+ 

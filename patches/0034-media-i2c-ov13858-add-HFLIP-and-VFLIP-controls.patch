@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Sun, 1 Nov 2026 18:13:29 +0000
+Subject: [PATCH] media: i2c: ov13858: add HFLIP and VFLIP controls
+
+FORMAT1 (0x3820) bit 4 flips the image vertically and clearing bit 3
+mirrors it horizontally, as on the ov13b10. The Bayer order stays GRBG
+in both directions at 4224x3136, so unlike the ov13b10 no window offset
+adjustment is needed.
+
+With both controls libcamera can undo a sensor mounted rotated by 180
+degrees (as on the Surface Pro 9 5G), so the preview is upright too.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/i2c/ov13858.c | 47 ++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 46 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/ov13858.c b/drivers/media/i2c/ov13858.c
+index 2f244cc5f..358bf54d8 100644
+--- a/drivers/media/i2c/ov13858.c
++++ b/drivers/media/i2c/ov13858.c
+@@ -1222,6 +1222,42 @@ static int ov13858_enable_test_pattern(struct ov13858 *ov13858, u32 pattern)
+ 				 OV13858_REG_VALUE_08BIT, val);
+ }
+ 
++/*
++ * Flip/mirror (FORMAT1 0x3820): bit 4 = vertical flip, bit 3 cleared = horizontal mirror, as on the
++ * ov13b10. Probed on the Surface Pro 9 5G at 4224x3136 and 1056x784: the sensor keeps the GRBG
++ * Bayer order in both directions, so no window-offset shift is needed (unlike ov13b10). Every mode
++ * table sets bit 3 and clears bit 4; the mode is written before the controls are applied.
++ */
++#define OV13858_REG_FORMAT1		0x3820
++#define OV13858_FORMAT1_VFLIP		BIT(4)
++#define OV13858_FORMAT1_NO_MIRROR	BIT(3)
++
++static int ov13858_update_flip(struct ov13858 *ov13858, u32 id, s32 on)
++{
++	u32 val;
++	int ret;
++
++	ret = ov13858_read_reg(ov13858, OV13858_REG_FORMAT1,
++			       OV13858_REG_VALUE_08BIT, &val);
++	if (ret)
++		return ret;
++
++	if (id == V4L2_CID_VFLIP) {
++		if (on)
++			val |= OV13858_FORMAT1_VFLIP;
++		else
++			val &= ~OV13858_FORMAT1_VFLIP;
++	} else {
++		if (on)
++			val &= ~OV13858_FORMAT1_NO_MIRROR;
++		else
++			val |= OV13858_FORMAT1_NO_MIRROR;
++	}
++
++	return ov13858_write_reg(ov13858, OV13858_REG_FORMAT1,
++				 OV13858_REG_VALUE_08BIT, val);
++}
++
+ static int ov13858_set_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct ov13858 *ov13858 = container_of(ctrl->handler,
+@@ -1271,6 +1307,10 @@ static int ov13858_set_ctrl(struct v4l2_ctrl *ctrl)
+ 	case V4L2_CID_TEST_PATTERN:
+ 		ret = ov13858_enable_test_pattern(ov13858, ctrl->val);
+ 		break;
++	case V4L2_CID_HFLIP:
++	case V4L2_CID_VFLIP:
++		ret = ov13858_update_flip(ov13858, ctrl->id, ctrl->val);
++		break;
+ 	default:
+ 		dev_info(ov13858->dev,
+ 			 "ctrl(id:0x%x,val:0x%x) is not handled\n",
+@@ -1577,7 +1617,7 @@ static int ov13858_init_controls(struct ov13858 *ov13858)
+ 	int ret;
+ 
+ 	ctrl_hdlr = &ov13858->ctrl_handler;
+-	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 10);
++	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 12);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1636,6 +1676,11 @@ static int ov13858_init_controls(struct ov13858 *ov13858)
+ 				     V4L2_CID_TEST_PATTERN,
+ 				     ARRAY_SIZE(ov13858_test_pattern_menu) - 1,
+ 				     0, 0, ov13858_test_pattern_menu);
++
++	v4l2_ctrl_new_std(ctrl_hdlr, &ov13858_ctrl_ops, V4L2_CID_HFLIP,
++			  0, 1, 1, 0);
++	v4l2_ctrl_new_std(ctrl_hdlr, &ov13858_ctrl_ops, V4L2_CID_VFLIP,
++			  0, 1, 1, 0);
+ 	if (ctrl_hdlr->error) {
+ 		ret = ctrl_hdlr->error;
+ 		dev_err(ov13858->dev, "%s control init failed (%d)\n",

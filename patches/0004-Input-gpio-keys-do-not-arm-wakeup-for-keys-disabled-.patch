@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Tue, 17 Nov 2026 19:09:22 +0000
+Subject: [PATCH] Input: gpio-keys - do not arm wakeup for keys disabled
+ through disabled_keys
+
+A key disabled through the disabled_keys sysfs attribute still woke the
+system: gpio_keys_enable_wakeup() armed every button with wakeup set,
+and a disabled-but-wake-armed IRQ still wakes the system from suspend.
+Skip disabled buttons when arming wakeup. When undoing a partial arm on
+error, check the IRQ's wakeup state, as gpio_keys_disable_wakeup() does.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/input/keyboard/gpio_keys.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/input/keyboard/gpio_keys.c b/drivers/input/keyboard/gpio_keys.c
+index 129fc4212..7b908b14d 100644
+--- a/drivers/input/keyboard/gpio_keys.c
++++ b/drivers/input/keyboard/gpio_keys.c
+@@ -1012,7 +1012,8 @@ gpio_keys_enable_wakeup(struct gpio_keys_drvdata *ddata)
+ 
+ 	for (i = 0; i < ddata->pdata->nbuttons; i++) {
+ 		bdata = &ddata->data[i];
+-		if (bdata->button->wakeup) {
++		/* A key disabled through disabled_keys must not wake the system either. */
++		if (bdata->button->wakeup && !bdata->disabled) {
+ 			error = gpio_keys_button_enable_wakeup(bdata);
+ 			if (error)
+ 				goto err_out;
+@@ -1025,7 +1026,7 @@ gpio_keys_enable_wakeup(struct gpio_keys_drvdata *ddata)
+ err_out:
+ 	while (i--) {
+ 		bdata = &ddata->data[i];
+-		if (bdata->button->wakeup)
++		if (irqd_is_wakeup_set(irq_get_irq_data(bdata->irq)))
+ 			gpio_keys_button_disable_wakeup(bdata);
+ 		bdata->suspended = false;
+ 	}

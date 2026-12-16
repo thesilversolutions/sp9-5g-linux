@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Mon, 9 Nov 2026 00:53:48 +0000
+Subject: [PATCH] media: i2c: ov13858: limit analogue gain to 15.5x (0x7c0)
+
+The sensor's analogue gain register only uses 11 bits. Codes above 0x7c0
+wrap: a raw sweep at 1/30 s gave signal 0.95 at 0x400 (8x), 1.99 at
+0x7c0 (15.5x), 0.97 at 0x800 and 0x1000, 1.98 at 0x1fff. With the 0x1fff
+maximum, libcamera's AGC sees a non-monotonic gain curve above 15.5x and
+settles on wrapped codes, which leaves the picture dark.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/i2c/ov13858.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/ov13858.c b/drivers/media/i2c/ov13858.c
+index 358bf54d8..0f8d6a42b 100644
+--- a/drivers/media/i2c/ov13858.c
++++ b/drivers/media/i2c/ov13858.c
+@@ -66,7 +66,7 @@
+ /* Analog gain control */
+ #define OV13858_REG_ANALOG_GAIN		0x3508
+ #define OV13858_ANA_GAIN_MIN		0
+-#define OV13858_ANA_GAIN_MAX		0x1fff
++#define OV13858_ANA_GAIN_MAX		0x7c0	/* 15.5x; the sensor uses 11 bits, higher codes wrap */
+ #define OV13858_ANA_GAIN_STEP		1
+ #define OV13858_ANA_GAIN_DEFAULT	0x80
+ 

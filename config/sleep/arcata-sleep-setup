@@ -1,0 +1,34 @@
+#!/bin/sh
+# arcata deep sleep: the runtime part of the deep-sleep setup (installed to /usr/local/sbin/, run by
+# arcata-sleep.timer ~2 min after boot, or by the sleep hook if a suspend comes first). Idempotent; logs what it did
+# to the journal.
+SOC=/sys/devices/platform/soc@0
+log() { echo "arcata-sleep: $*"; }
+
+# gcc/gpucc sync_state never runs (it waits for the driverless GMU): force it, so their boot-time votes drop and
+# CX can collapse. Interim until the GPU driver works (plan step 3). state_synced is the driver-core attribute
+# (reads 1 once synced; writing 1 again returns -EINVAL, so only write while it reads 0).
+for c in 100000 3d90000; do
+	f=$SOC/$c.clock-controller/state_synced
+	if [ ! -e "$f" ]; then log "no $f"
+	elif [ "$(cat "$f")" = 1 ]; then log "$c.clock-controller already synced"
+	elif printf 1 > "$f"; then log "forced sync_state $c.clock-controller"
+	else log "forcing sync_state $c.clock-controller failed"; fi
+done
+
+# belt and braces for the udev rule and the blacklist
+for d in a6f8800.usb a6f8800.usb/a600000.usb a8f8800.usb a8f8800.usb/a800000.usb; do
+	[ -w $SOC/$d/power/wakeup ] && echo disabled > $SOC/$d/power/wakeup
+done
+for p in 0004:00:00.0 0006:00:00.0; do
+	[ -w /sys/bus/pci/devices/$p/power/wakeup ] && echo disabled > /sys/bus/pci/devices/$p/power/wakeup
+done
+if [ -e /sys/bus/pci/devices/0004:01:00.0/driver ]; then
+	echo 0004:01:00.0 > /sys/bus/pci/drivers/mhi-pci-generic/unbind && log "unbound the modem driver"
+fi
+pm=/sys/module/surface_aggregator/parameters/pm_notif	# logged only; the kernel in patches/ defaults to 29
+
+# marker for the sleep hook: a lid close before this timer ran slept without CX collapse; the hook runs
+# this script itself when the marker is missing (/run is cleared every boot)
+mkdir -p /run/arcata-sleep && date +%s > /run/arcata-sleep/setup-done
+log "done: pm_notif=$(cat $pm 2>/dev/null || echo n/a)"

@@ -1,0 +1,45 @@
+#!/bin/sh
+# arcata power profiles: make GNOME's "Power Saver" do something.
+# power-profiles-daemon runs with the "placeholder" driver here (no platform_profile, qcom-cpufreq-hw has no EPP),
+# so switching profiles changes nothing on its own. This follows PPD's ActiveProfile over D-Bus and sets caps:
+#   power-saver: big cores (policy4) and little cores (policy0) capped, GPU (devfreq) capped
+#   balanced / anything else: hardware maximum everywhere
+# Awake-only: it only writes sysfs limits when the profile changes; nothing runs at suspend/resume.
+# Usage: arcata-power-profile [watch|apply|reset]   (the service runs "watch"; tune the caps below)
+BIG_SAVER=1862400	# kHz, policy4 (cores 4-7), hw max 2995200
+LITTLE_SAVER=1785600	# kHz, policy0 (cores 0-3), hw max 2438400
+GPU_SAVER=410000000	# Hz, 3d00000.gpu devfreq, hw max 690000000
+CPU=/sys/devices/system/cpu/cpufreq
+GPU=/sys/class/devfreq/3d00000.gpu
+
+set_cpu() {	# policy cap(kHz or "max")
+	p=$CPU/$1; [ -d $p ] || return 0
+	v=$2; [ "$v" = max ] && v=$(cat $p/cpuinfo_max_freq)
+	echo $v > $p/scaling_max_freq
+}
+set_gpu() {	# cap(Hz or "max")
+	[ -d $GPU ] || return 0
+	v=$1; [ "$v" = max ] && v=$(tr ' ' '\n' < $GPU/available_frequencies | sort -n | tail -1)
+	echo $v > $GPU/max_freq
+}
+apply() {
+	prof=$(powerprofilesctl get 2>/dev/null)
+	case "$prof" in
+	power-saver)
+		set_cpu policy4 $BIG_SAVER; set_cpu policy0 $LITTLE_SAVER; set_gpu $GPU_SAVER ;;
+	*)	set_cpu policy4 max; set_cpu policy0 max; set_gpu max ;;
+	esac
+	echo "profile ${prof:-unknown}: policy0 max $(cat $CPU/policy0/scaling_max_freq), policy4 max" \
+		"$(cat $CPU/policy4/scaling_max_freq), gpu max $(cat $GPU/max_freq 2>/dev/null)"
+}
+case "${1:-watch}" in
+apply)	apply ;;
+reset)	set_cpu policy4 max; set_cpu policy0 max; set_gpu max ;;
+watch)
+	apply
+	gdbus monitor --system --dest org.freedesktop.UPower.PowerProfiles \
+		--object-path /org/freedesktop/UPower/PowerProfiles |
+	while read -r line; do
+		case "$line" in *ActiveProfile*) apply ;; esac
+	done ;;
+esac

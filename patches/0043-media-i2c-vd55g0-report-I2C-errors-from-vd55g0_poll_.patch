@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Thu, 12 Nov 2026 21:11:14 +0000
+Subject: [PATCH] media: i2c: vd55g0: report I2C errors from vd55g0_poll_reg()
+
+vd55g0_poll_reg() returned 0 when the register read failed:
+read_poll_timeout() stops on ret < 0 but reports success, so an I2C
+error looked like a met poll. Return the read error instead.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/i2c/vd55g0.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/vd55g0.c b/drivers/media/i2c/vd55g0.c
+index c9b2711f6..31b3bc320 100644
+--- a/drivers/media/i2c/vd55g0.c
++++ b/drivers/media/i2c/vd55g0.c
+@@ -506,7 +506,8 @@ static int vd55g0_poll_reg(struct vd55g0_dev *sensor, u32 reg, u8 poll_val,
+ 	return read_poll_timeout(vd55g0_read_reg, ret,
+ 				 ((ret < 0) || (ret == poll_val)),
+ 				 loop_delay_ms * 1000, timeout_ms * 1000,
+-				 false, sensor, reg);
++				 false, sensor, reg) ?:
++		(ret < 0 ? ret : 0);	/* report I2C errors instead of a met poll */
+ #endif
+ }
+ 

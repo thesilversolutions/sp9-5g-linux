@@ -1,0 +1,19 @@
+#!/bin/sh
+# Show the CPU clusters' actual (hardware-limited) frequency under load, per power profile.
+# cpuinfo_cur_freq = qcom-cpufreq-hw's LMh/DCVS throttled frequency (root only). Run: sudo arcata-cpu-actual
+P=/sys/devices/system/cpu/cpufreq
+B=/sys/class/power_supply/qcom-battmgr-bat
+echo "battery: $(cat $B/status), $(cat $B/capacity) %"
+for prof in balanced power-saver; do
+	powerprofilesctl set $prof; sleep 1
+	taskset -c 0 timeout 5 sh -c 'while :; do :; done' & taskset -c 4 timeout 5 sh -c 'while :; do :; done' &
+	for i in 1 2 3; do
+		sleep 1
+		echo "$prof load: little requested $(cat $P/policy0/scaling_cur_freq) actual $(cat $P/policy0/cpuinfo_cur_freq)" \
+			"| big requested $(cat $P/policy4/scaling_cur_freq) actual $(cat $P/policy4/cpuinfo_cur_freq)"
+	done
+	wait
+done
+sleep 2
+echo "idle: little actual $(cat $P/policy0/cpuinfo_cur_freq), big actual $(cat $P/policy4/cpuinfo_cur_freq)"
+powerprofilesctl set balanced

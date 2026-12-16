@@ -1,0 +1,171 @@
+#!/bin/sh
+# arcata deep sleep: systemd-sleep hook (installed to /usr/lib/systemd/system-sleep/; $1 = pre|post, $2 = suspend).
+#  pre:  quick re-suspend guard - a re-suspend a few seconds after a wake reset the SoC once (during a
+#        Wi-Fi reconnect): wait until the last resume is >= GUARD s old and NetworkManager is not mid-connect.
+#        Then snapshot energy_now + /proc/interrupts. (The volume keys are not wake sources at all: the DT says so, so
+#        the hook does not touch them.)
+#        If arcata-sleep-setup has not run yet this boot (lid closed < 2 min after boot), run it first.
+#        Open audio PCMs are closed before this runs by arcata-audio-sleep.service; its note is logged.
+#  post: log the sleep: duration, CX power collapses (count + seconds, AOP cxsd stats), energy used, average power,
+#        the audio PCMs open at suspend, and the interrupts that fired while asleep
+#        (to find what wakes an s2idle sleep) to /var/log/arcata-sleep/sleep.log.
+GUARD=30	# seconds since the last resume before a new suspend may start
+NM_WAIT=20	# max seconds to wait for a NetworkManager connection attempt to settle
+RUN=/run/arcata-sleep
+LOG=/var/log/arcata-sleep/sleep.log
+BAT=/sys/class/power_supply/qcom-battmgr-bat/energy_now
+QS=/sys/kernel/debug/qcom_stats
+mkdir -p $RUN /var/log/arcata-sleep
+now=$(date +%s)
+
+cx_stats() {	# "<cxsd count> <cxsd accumulated 19.2 MHz ticks>" (0 0 if debugfs is not there)
+	# EXCEPTION to the no-debugfs-before-suspend rule: this single small qcom_stats/cxsd read runs in pre on
+	# every sleep and CX collapses normally with it; the rule is about the large summaries that blocked it.
+	awk '/^Count:/ { c = $2 } /^Accumulated Duration:/ { d = $3 } END { print c + 0, d + 0 }' $QS/cxsd 2>/dev/null ||
+		echo "0 0"
+}
+
+pcm_open() {	# open ALSA PCMs at suspend time, e.g. "pcm0p=RUNNING pcm2c=PREPARED" ("none" if all closed):
+		# a live audio/video stream (browser video, mic) kept the ADSP awake -> cx 0
+	awk 'FNR == 1 && $1 == "state:" { split(FILENAME, p, "/"); printf "%s%s=%s", (n++ ? " " : ""), p[5], $2 }
+		END { if (!n) printf "none" }' /proc/asound/card*/pcm*/sub*/status 2>/dev/null
+}
+
+net_state() {	# 1.8: "addrs <global addresses>; tcp N, on vanished addresses M (procs)" - connections opened before a sleep whose
+		# local address is gone after the resume hang until the app times out (CLI sessions 2-5 min, browsers 20-30 s?)
+	a=$(ip -o addr show scope global 2>/dev/null | awk '{ sub("/.*", "", $4); print $4 }')
+	ss -tnpH state established 2>/dev/null | awk -v a="$a" '
+		BEGIN { n = split(a, x, "\n"); for (i = 1; i <= n; i++) have[x[i]] = 1 }
+		{ l = $3; sub(/:[0-9]+$/, "", l); gsub(/[][]/, "", l); sub(/%.*/, "", l)
+		  if (l ~ /^(127\.|::1$|100\.|fd7a:)/) next; t++
+		  if (!(l in have)) { m++; p = ($NF ~ /^users:/) ? $NF : "?"; sub(/^users:\(\("/, "", p); sub(/".*/, "", p); procs[p] = 1 } }
+		END { s = ""; for (k in procs) s = s (s ? "," : "") k
+		      printf "tcp %d, on vanished addresses %d%s", t, m, (s ? " (" s ")" : "") }'
+	echo "; addrs $(echo $a | tr ' ' ',')"
+}
+
+wake_counts() {	# "<name> <event_count> <wakeup_count>" per wakeup source (sysfs, not debugfs)
+	for w in /sys/class/wakeup/wakeup*; do
+		echo "$(cat $w/name 2>/dev/null | tr ' ' _) $(cat $w/event_count 2>/dev/null || echo 0) $(cat $w/wakeup_count 2>/dev/null || echo 0)"
+	done
+}
+
+timer_cpus() {	# per-CPU arch_timer counts on one line
+	awk '$NF == "arch_timer" { for (i = 2; i <= NF && $i ~ /^[0-9]+$/; i++) printf "%s ", $i; print "" }' /proc/interrupts
+}
+
+lid_state() {	# "lid gpio=<high|low|?> logind=<open|closed|?>": once the lid was opened (woke the tablet) but logind still
+		# thought it closed and re-suspended ~26 s later. high = open (GPIO 180 active low).
+	# msm pinctrl debugfs line: " gpio180 : in  high func0 2mA pull up" (no consumer label)
+	g=$(awk '$1 == "gpio180" { for (i = 2; i <= NF; i++) if ($i == "high" || $i == "low") { print $i; exit } }' \
+		/sys/kernel/debug/gpio 2>/dev/null)
+	l=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager LidClosed 2>/dev/null |
+		awk '{ print ($2 == "true" ? "closed" : $2 == "false" ? "open" : "?") }')
+	echo "lid gpio=${g:-?} logind=${l:-?}"
+}
+
+wake_irq() {	# what ended the sleep: /sys/power/pm_wakeup_irq + its /proc/interrupts name ("?" if none recorded)
+	w=$(cat /sys/power/pm_wakeup_irq 2>/dev/null) || { echo "?"; return; }
+	echo "$w($(awk -v w="$w:" '$1 == w { print $NF }' /proc/interrupts))"
+}
+
+irq_totals() {	# "<irq> <total over all CPUs> <name>" per line
+	awk 'NR > 1 { n = 0; for (i = 2; i <= NF && $i ~ /^[0-9]+$/; i++) n += $i;
+		name = ""; for (; i <= NF; i++) name = name " " $i; sub(":", "", $1); print $1, n, name }' /proc/interrupts
+}
+
+case "$1" in
+pre)
+	# High-drain overnights were seen to start ~5 min after waking from a ~2 h sleep: log the awake gap before each sleep
+	# and the previous sleep's length (no previous resume this boot: the gap counts from boot, previous sleep "-")
+	if [ -f $RUN/last-resume ]; then awake="$((now - $(cat $RUN/last-resume)))s"; else awake="$(cut -d. -f1 /proc/uptime)s since boot"; fi
+	echo "$awake;$(cat $RUN/last-slept 2>/dev/null || echo none)" > $RUN/awake-pre
+	if [ -f $RUN/last-resume ]; then
+		gap=$((now - $(cat $RUN/last-resume)))
+		if [ $gap -lt $GUARD ]; then
+			echo "$(date -Is) guard: resumed ${gap}s ago, waiting $((GUARD - gap))s" >> $LOG
+			sleep $((GUARD - gap))
+		fi
+	fi
+	t=0
+	while [ $t -lt $NM_WAIT ] && nmcli -t -f STATE general 2>/dev/null | grep -q connecting; do
+		sleep 1; t=$((t + 1))
+	done
+	[ $t -gt 0 ] && echo "$(date -Is) guard: waited ${t}s for NetworkManager to settle" >> $LOG
+	# A suspend before arcata-sleep.timer (2 min after boot) slept without CX collapse (cx 0). Run the
+	# setup now; let udev finish first, since the timer's delay exists so that drivers have probed.
+	if [ ! -e $RUN/setup-done ] && [ -x /usr/local/sbin/arcata-sleep-setup ]; then
+		udevadm settle --timeout=15 2>/dev/null
+		/usr/local/sbin/arcata-sleep-setup
+		echo "$(date -Is) setup: arcata-sleep-setup run by the hook (suspend before the 2-min timer)" >> $LOG
+	fi
+	# Safety net from before the vd55g0 IR driver had system-sleep support: if something holds
+	# the IR camera open at suspend (e.g. mid-Howdy), the IR LED (PMIC flash, 50 mA) would stay lit through sleep.
+	IRLED="/sys/class/leds/ir:flash/brightness"
+	# $RUN/irled-stopgap-off (gone after a reboot) leaves the LED to the driver: for testing a vd55g0 with
+	# system-sleep support, where the LED is legitimately lit at this point.
+	if [ -w "$IRLED" ] && [ "$(cat "$IRLED" 2>/dev/null || echo 0)" != 0 ]; then
+		if [ -e $RUN/irled-stopgap-off ]; then
+			echo "$(date -Is) IR camera streaming before suspend; LED stopgap disabled for the vd55g0 sleep test (left to the driver)" >> $LOG
+		else
+			echo 0 > "$IRLED" 2>/dev/null
+			echo "$(date -Is) IR LED was on at suspend - switched off (IR camera still open? CX may not collapse)" >> $LOG
+		fi
+	fi
+	cat /sys/power/suspend_stats/fail > $RUN/fails-pre 2>/dev/null
+	cat /sys/class/power_supply/qcom-battmgr-bat/temp > $RUN/temp-pre 2>/dev/null	# battery temperature: are cold wakes slow?
+	# Overnights with many arch_timer wake-ups (2.5-10k/h vs <200/h) drew more and preceded slow wakes:
+	# which wakeup sources fired, and which CPUs took the timer interrupts (logged after resume)
+	wake_counts > $RUN/wake-pre; timer_cpus > $RUN/timer-pre
+	echo "$(cat $BAT 2>/dev/null || echo 0) $(date +%s)" > $RUN/pre-energy
+	irq_totals > $RUN/irq-pre
+	cx_stats > $RUN/cx-pre
+	# arcata-audio-sleep.service (before sleep.target) may have switched the card off: "<before> -> card off (n user(s)),"
+	{ cat $RUN/audio-note 2>/dev/null; pcm_open; } > $RUN/pcm-pre
+	;;
+post)
+	date +%s > $RUN/last-resume
+	[ -f $RUN/pre-energy ] || exit 0
+	read e0 t0 < $RUN/pre-energy
+	e1=$(cat $BAT 2>/dev/null || echo 0)
+	dt=$((now - t0)); [ $dt -gt 0 ] || dt=1
+	IFS=';' read awake prev 2>/dev/null < $RUN/awake-pre; echo ${dt}s > $RUN/last-slept
+	used=$((e0 - e1))	# uWh
+	irq_totals > $RUN/irq-post
+	top=$(awk 'NR == FNR { pre[$1] = $2; next } { d = $2 - pre[$1]; if (d > 0) print d, $1, $NF }' \
+		$RUN/irq-pre $RUN/irq-post | sort -rn | head -6 | awk '{ printf "%s%s=%s(%s)", (NR > 1 ? " " : ""), $2, $1, $3 }')
+	# 1.7 (slow lid wakes): did the lid interrupt fire, was the power key pressed, did attempts fail before the sleep?
+	keys=$(awk 'NR == FNR { pre[$1] = $2; next } $NF ~ /^(lid|pmic_pwrkey|Up|Down)$/ { printf "%s%s=%d", (n++ ? " " : ""), $NF, $2 - pre[$1] }' \
+		$RUN/irq-pre $RUN/irq-post)
+	fails=$(( $(cat /sys/power/suspend_stats/fail 2>/dev/null || echo 0) - $(cat $RUN/fails-pre 2>/dev/null || echo 0) ))
+	wsrc=$(wake_counts | awk 'NR == FNR { e[$1] = $2; w[$1] = $3; next } { de = $2 - e[$1]; dw = $3 - w[$1]
+		if (de > 0 || dw > 0) printf "%s%s=%d/%d", (n++ ? " " : ""), $1, de, dw } END { if (!n) printf "none" }' $RUN/wake-pre -)
+	tcpu=$(timer_cpus | awk 'NR == FNR { for (i = 1; i <= NF; i++) p[i] = $i; next }
+		{ for (i = 1; i <= NF; i++) printf "%s%d", (i > 1 ? "/" : ""), $i - p[i] }' $RUN/timer-pre -)
+	c0=0; d0=0; [ -f $RUN/cx-pre ] && read c0 d0 < $RUN/cx-pre
+	set -- $(cx_stats)
+	cx="cx collapses $(($1 - c0)), cx off $((($2 - d0) / 19200000))s"
+	echo "$(date -Is) slept ${dt}s (after ${awake:-?} awake, previous sleep ${prev:-?}), $cx, energy ${e0} -> ${e1} uWh = $((used / 1000)) mWh, avg $((used * 3600 / dt / 1000)) mW; woke by irq $(wake_irq); $(lid_state); audio $(tr -d '\n' < $RUN/pcm-pre 2>/dev/null || echo ?); keys ${keys:-?}; failed attempts $fails; wakeup sources (events/wakeups) $wsrc; arch_timer per cpu $tcpu; battery $(awk '{printf "%.1f", $1/10}' $RUN/temp-pre 2>/dev/null || echo ?) -> $(awk '{printf "%.1f", $1/10}' /sys/class/power_supply/qcom-battmgr-bat/temp 2>/dev/null || echo ?) C; irqs: $top" >> $LOG
+	# logind re-checks the lid when its 30 s holdoff after resume ends: log a second look just before that
+	# (systemd-run: a plain background job would be killed with systemd-suspend.service)
+	# Resets <10 s after a good wake have lost this line (NUL run) and the whole resume
+	# journal (journald had not synced). Put the line on disk now and flush the journal each second for 20 s.
+	sync "$LOG" 2>/dev/null
+	systemd-run --quiet "$(readlink -f "$0")" flushjournal > /dev/null 2>&1
+	systemd-run --quiet --on-active=25 "$(readlink -f "$0")" lidcheck > /dev/null 2>&1
+	systemd-run --quiet --on-active=2 "$(readlink -f "$0")" netcheck > /dev/null 2>&1
+	;;
+flushjournal)	# post-resume only (never in pre: debugfs/extra work there blocked CX collapse)
+	i=0; while [ $i -lt 20 ]; do journalctl --sync 2>/dev/null; sleep 1; i=$((i + 1)); done
+	;;
+lidcheck)
+	echo "$(date -Is) +25s after resume: $(lid_state)" >> $LOG
+	;;
+netcheck)	# 1.8: when is the network back after a resume, and which connections were left on vanished addresses then
+	t0=$(cat $RUN/last-resume 2>/dev/null || date +%s); i=0
+	while [ $i -lt 90 ] && ! nmcli -t -f STATE general 2>/dev/null | grep -qx connected; do sleep 1; i=$((i + 1)); done
+	if [ $i -ge 90 ]; then w="network not back after 90 s"; else w="network back +$(( $(date +%s) - t0 ))s ($(nmcli -t -f GENERAL.CONNECTION dev show wlP6p1s0 2>/dev/null | cut -d: -f2))"; fi
+	echo "$(date -Is) $w; $(net_state)" >> $LOG
+	;;
+esac
+exit 0

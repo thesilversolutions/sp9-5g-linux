@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Sat, 31 Oct 2026 15:23:21 +0000
+Subject: [PATCH] clk: qcom: camcc-sc8280xp: keep titan_top_gdsc on
+
+On the Surface Pro 9 5G titan_top_gdsc never powers up again once genpd has
+switched it off: GDSCR SW_COLLAPSE=0 with the GDSC clock running, but
+PWR_ON and CFG_GDSCR POWER_UP_COMPLETE stay 0 ("titan_top_gdsc status
+stuck at off"), so camss can power its pipeline only once per boot. Keep
+it on with ALWAYS_ON until the missing power-up dependency is found.
+
+Not suitable for upstream as is: it applies to every SC8280XP machine,
+not only this board.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/clk/qcom/camcc-sc8280xp.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/qcom/camcc-sc8280xp.c b/drivers/clk/qcom/camcc-sc8280xp.c
+index 660d8655d..c50cacb45 100644
+--- a/drivers/clk/qcom/camcc-sc8280xp.c
++++ b/drivers/clk/qcom/camcc-sc8280xp.c
+@@ -2784,7 +2784,11 @@ static struct gdsc titan_top_gdsc = {
+ 	.pd = {
+ 		.name = "titan_top_gdsc",
+ 	},
+-	.flags = RETAIN_FF_ENABLE,
++	/*
++	 * Once switched off, titan_top never powers up again (GDSCR SW_COLLAPSE=0 with GDSC_CLK
++	 * running, but PWR_ON and POWER_UP_COMPLETE stay 0). Keep the firmware-enabled state.
++	 */
++	.flags = RETAIN_FF_ENABLE | ALWAYS_ON,
+ 	.pwrsts = PWRSTS_OFF_ON,
+ };
+ 

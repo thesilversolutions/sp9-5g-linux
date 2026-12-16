@@ -1,0 +1,36 @@
+# Ubuntu 26.10 rootfs package list (mmdebstrap --include). Changing this file (or config/apt-pins,
+# or the suite) changes the base-snapshot cache key and forces a full rootfs rebuild.
+ubuntu-minimal
+ubuntu-standard
+ubuntu-desktop-minimal
+initramfs-tools
+linux-firmware
+libgl1-mesa-dri
+mesa-vulkan-drivers
+mesa-utils
+alsa-ucm-conf
+alsa-utils
+pipewire-audio
+network-manager
+wpasupplicant
+bluez
+openssh-server
+# firewall tools (iptables with the nft backend, nftables CLI); the kernel config has nf_tables for them
+iptables
+nftables
+sudo
+locales
+tzdata
+cloud-guest-utils
+gdisk
+dosfstools
+e2fsprogs
+rsync
+pciutils
+usbutils
+qrtr-tools
+protection-domain-mapper
+rmtfs
+tqftpserv
+vim-tiny
+less

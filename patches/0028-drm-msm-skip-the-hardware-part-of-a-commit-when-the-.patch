@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Sat, 7 Nov 2026 18:45:43 +0000
+Subject: [PATCH] drm/msm: skip the hardware part of a commit when the display
+ does not power up
+
+msm_atomic_commit_tail() calls kms->funcs->enable_commit() and then programs the display hardware. The DPU
+and MDP5 implementations call pm_runtime_get_sync() and ignore the result. If the runtime resume fails, for
+example because a clock does not come back after a power collapse, the commit then touches unclocked
+registers: on SC8280XP (Surface Pro 9 5G) the first MDP register read hangs the bus and the firmware watchdog
+resets the SoC ~10 s later.
+
+Make enable_commit() return an error (pm_runtime_resume_and_get() for DPU and MDP5, the mdp4_enable() result
+for MDP4) and, when it fails, complete the commit for DRM without touching the hardware (fake vblank,
+hw_done, cleanup) instead of resetting the machine; the async flush path just returns. disable_commit() is
+only called after a successful enable_commit(), so the runtime PM usage count stays balanced.
+
+The root cause on SC8280XP is fixed in dispcc-sc8280xp; this keeps a
+future failure of that kind from taking the system down.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c  |  4 ++--
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c |  4 ++--
+ drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c |  4 ++--
+ drivers/gpu/drm/msm/msm_atomic.c         | 27 ++++++++++++++++++++++--
+ drivers/gpu/drm/msm/msm_kms.h            |  2 +-
+ 5 files changed, 32 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index da3556eb6..859ed4332 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -437,10 +437,10 @@ static void dpu_kms_disable_vblank(struct msm_kms *kms, struct drm_crtc *crtc)
+ 	dpu_crtc_vblank(crtc, false);
+ }
+ 
+-static void dpu_kms_enable_commit(struct msm_kms *kms)
++static int dpu_kms_enable_commit(struct msm_kms *kms)
+ {
+ 	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
+-	pm_runtime_get_sync(&dpu_kms->pdev->dev);
++	return pm_runtime_resume_and_get(&dpu_kms->pdev->dev);
+ }
+ 
+ static void dpu_kms_disable_commit(struct msm_kms *kms)
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+index 9b1d1982e..73dd05597 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+@@ -74,10 +74,10 @@ static int mdp4_hw_init(struct msm_kms *kms)
+ 	return 0;
+ }
+ 
+-static void mdp4_enable_commit(struct msm_kms *kms)
++static int mdp4_enable_commit(struct msm_kms *kms)
+ {
+ 	struct mdp4_kms *mdp4_kms = to_mdp4_kms(to_mdp_kms(kms));
+-	mdp4_enable(mdp4_kms);
++	return mdp4_enable(mdp4_kms);
+ }
+ 
+ static void mdp4_disable_commit(struct msm_kms *kms)
+diff --git a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
+index 3934cd060..a5bc9624f 100644
+--- a/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp5/mdp5_kms.c
+@@ -148,10 +148,10 @@ static const struct drm_private_state_funcs mdp5_global_state_funcs = {
+ 	.atomic_print_state = mdp5_global_print_state,
+ };
+ 
+-static void mdp5_enable_commit(struct msm_kms *kms)
++static int mdp5_enable_commit(struct msm_kms *kms)
+ {
+ 	struct mdp5_kms *mdp5_kms = to_mdp5_kms(to_mdp_kms(kms));
+-	pm_runtime_get_sync(&mdp5_kms->pdev->dev);
++	return pm_runtime_resume_and_get(&mdp5_kms->pdev->dev);
+ }
+ 
+ static void mdp5_disable_commit(struct msm_kms *kms)
+diff --git a/drivers/gpu/drm/msm/msm_atomic.c b/drivers/gpu/drm/msm/msm_atomic.c
+index a8babf1db..a697c169c 100644
+--- a/drivers/gpu/drm/msm/msm_atomic.c
++++ b/drivers/gpu/drm/msm/msm_atomic.c
+@@ -74,7 +74,11 @@ static void msm_atomic_async_commit(struct msm_kms *kms, int crtc_idx)
+ 
+ 	kms->pending_crtc_mask &= ~crtc_mask;
+ 
+-	kms->funcs->enable_commit(kms);
++	if (kms->funcs->enable_commit(kms)) {
++		/* the display hardware did not power up: touching it would hang the bus */
++		unlock_crtcs(kms, crtc_mask);
++		goto out;
++	}
+ 
+ 	vblank_get(kms, crtc_mask);
+ 
+@@ -218,10 +222,29 @@ void msm_atomic_commit_tail(struct drm_atomic_commit *state)
+ 	struct drm_crtc *async_crtc = NULL;
+ 	unsigned crtc_mask = get_crtc_mask(state);
+ 	bool async = can_do_async(state, &async_crtc);
++	int ret;
+ 
+ 	trace_msm_atomic_commit_tail_start(async, crtc_mask);
+ 
+-	kms->funcs->enable_commit(kms);
++	ret = kms->funcs->enable_commit(kms);
++	if (ret) {
++		struct drm_crtc *crtc;
++		struct drm_crtc_state *new_crtc_state;
++		int i;
++
++		/*
++		 * The display hardware did not power up (e.g. a clock that does not come back after a power
++		 * collapse). Any register access would hang the bus and the SoC with it, so skip the hardware
++		 * part of the commit and only complete it for DRM: the screen stays dark, the system stays up.
++		 */
++		drm_err_ratelimited(dev, "display hardware did not power up (%d), commit skipped\n", ret);
++		for_each_new_crtc_in_state(state, crtc, new_crtc_state, i)
++			new_crtc_state->no_vblank = true;
++		drm_atomic_helper_fake_vblank(state);
++		drm_atomic_helper_commit_hw_done(state);
++		drm_atomic_helper_cleanup_planes(dev, state);
++		return;
++	}
+ 
+ 	/*
+ 	 * Ensure any previous (potentially async) commit has
+diff --git a/drivers/gpu/drm/msm/msm_kms.h b/drivers/gpu/drm/msm/msm_kms.h
+index f25b31e50..02caaceed 100644
+--- a/drivers/gpu/drm/msm/msm_kms.h
++++ b/drivers/gpu/drm/msm/msm_kms.h
+@@ -58,7 +58,7 @@ struct msm_kms_funcs {
+ 	 * If mdp4 is migrated to runpm, we could probably drop these
+ 	 * and use runpm directly.
+ 	 */
+-	void (*enable_commit)(struct msm_kms *kms);
++	int (*enable_commit)(struct msm_kms *kms);
+ 	void (*disable_commit)(struct msm_kms *kms);
+ 
+ 	/**

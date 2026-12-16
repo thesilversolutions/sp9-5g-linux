@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# From iptsd (https://github.com/linux-surface/iptsd), etc/systemd/iptsd@.service.in with @bindir@ = /usr/local/bin.
+# Under the licence of iptsd, the GNU GPL version 2 or (at your option) any later version (LICENSES/GPL-2.0.txt).
+[Unit]
+Description=Intel Precise Touch & Stylus Daemon
+Documentation=https://github.com/linux-surface/iptsd
+StopWhenUnneeded=yes
+BindsTo=%i.device
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/iptsd /%I

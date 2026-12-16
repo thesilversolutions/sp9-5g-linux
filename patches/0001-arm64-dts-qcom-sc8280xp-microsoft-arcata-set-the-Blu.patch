@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Fri, 20 Nov 2026 18:00:00 +0000
+Subject: [PATCH] arm64: dts: qcom: sc8280xp-microsoft-arcata: set the
+ Bluetooth BD address placeholder
+
+The WCN6855 on this board has no programmed BD address, so the
+Bluetooth controller comes up unconfigured (the driver sets
+HCI_QUIRK_USE_BDADDR_PROPERTY when the controller reports its default
+address).
+
+Add local-bd-address with an all-zero value, the usual placeholder
+for a boot loader to fill in. Nothing fills it on this board today,
+and the Bluetooth core ignores an all-zero property, so the controller
+stays unconfigured until userspace sets an address through the
+management interface (MGMT Set Public Address, e.g.
+"btmgmt public-addr"). A per-device address cannot be hard-coded in a
+DT shared by every tablet.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+index 89c4ba267..13df06647 100644
+--- a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+@@ -894,6 +894,9 @@ bluetooth {
+ 		vddrfa1p7-supply = <&vreg_pmu_rfa_1p7>;
+ 
+ 		max-speed = <3200000>;
++
++		/* not programmed in the controller: all zero = unset, set from userspace */
++		local-bd-address = [ 00 00 00 00 00 00 ];
+ 	};
+ };
+ 

@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Fri, 20 Nov 2026 18:00:00 +0000
+Subject: [PATCH] arm64: dts: qcom: sc8280xp-microsoft-arcata: describe the
+ speakers
+
+The board inherited the X13s audio description, but the Surface Pro 9
+5G has no WCD938x codec: drop the codec, its SoundWire devices, the
+headset routes and the WCD DAI links.
+
+It has two WSA883x speaker amplifiers on SoundWire 0 (unique IDs 1 and
+2, SD_N on TLMM 178/179, supply vreg_s10b as on the X13s). Describe them
+with a static SoundWire port map (left 1-3+7, right 4-6+8) and add them
+to the WSA playback DAI link.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ .../dts/qcom/sc8280xp-microsoft-arcata.dts    | 137 +++++++-----------
+ 1 file changed, 52 insertions(+), 85 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+index 46eeac313..de7322df9 100644
+--- a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+@@ -38,32 +38,6 @@ vreg_ts: regulator-ts {
+ 		pinctrl-names = "default";
+ 	};
+ 
+-	wcd938x: audio-codec {
+-		compatible = "qcom,wcd9380-codec";
+-
+-		pinctrl-0 = <&wcd_default>;
+-		pinctrl-names = "default";
+-
+-		reset-gpios = <&tlmm 106 GPIO_ACTIVE_LOW>;
+-
+-		vdd-buck-supply = <&vreg_s10b>;
+-		vdd-rxtx-supply = <&vreg_s10b>;
+-		vdd-io-supply = <&vreg_s10b>;
+-		vdd-mic-bias-supply = <&vreg_bob>;
+-
+-		qcom,micbias1-microvolt = <1800000>;
+-		qcom,micbias2-microvolt = <1800000>;
+-		qcom,micbias3-microvolt = <1800000>;
+-		qcom,micbias4-microvolt = <1800000>;
+-		qcom,mbhc-buttons-vthreshold-microvolt = <75000 150000 237000 500000 500000 500000 500000 500000>;
+-		qcom,mbhc-headset-vthreshold-microvolt = <1700000>;
+-		qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
+-		qcom,rx-device = <&wcd_rx>;
+-		qcom,tx-device = <&wcd_tx>;
+-
+-		#sound-dai-cells = <1>;
+-	};
+-
+ 	backlight: backlight {
+ 		compatible = "pwm-backlight";
+ 		pwms = <&pmc8280c_lpg 3 1000000>;
+@@ -826,46 +800,7 @@ &sound {
+ 	compatible = "qcom,sc8280xp-sndcard";
+ 	model = "SC8280XP-MICROSOFT-SURFACE-PRO-9-5G";
+ 	audio-routing = "SpkrLeft IN", "WSA_SPK1 OUT",
+-			"SpkrRight IN", "WSA_SPK2 OUT",
+-			"IN1_HPHL", "HPHL_OUT",
+-			"IN2_HPHR", "HPHR_OUT",
+-			"AMIC2", "MIC BIAS2",
+-			"VA DMIC0", "MIC BIAS1",
+-			"VA DMIC1", "MIC BIAS1",
+-			"VA DMIC2", "MIC BIAS3",
+-			"TX SWR_ADC1", "ADC2_OUTPUT";
+-
+-	wcd-playback-dai-link {
+-		link-name = "WCD Playback";
+-
+-		cpu {
+-			sound-dai = <&q6apmbedai RX_CODEC_DMA_RX_0>;
+-		};
+-
+-		codec {
+-			sound-dai = <&wcd938x 0>, <&swr1 0>, <&rxmacro 0>;
+-		};
+-
+-		platform {
+-			sound-dai = <&q6apm>;
+-		};
+-	};
+-
+-	wcd-capture-dai-link {
+-		link-name = "WCD Capture";
+-
+-		cpu {
+-			sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
+-		};
+-
+-		codec {
+-			sound-dai = <&wcd938x 1>, <&swr2 0>, <&txmacro 0>;
+-		};
+-
+-		platform {
+-			sound-dai = <&q6apm>;
+-		};
+-	};
++			"SpkrRight IN", "WSA_SPK2 OUT";
+ 
+ 	wsa-dai-link {
+ 		link-name = "WSA Playback";
+@@ -875,7 +810,7 @@ cpu {
+ 		};
+ 
+ 		codec {
+-			sound-dai = <&swr0 0>, <&wsamacro 0>;
++			sound-dai = <&left_spkr>, <&right_spkr>, <&swr0 0>, <&wsamacro 0>;
+ 		};
+ 
+ 		platform {
+@@ -902,26 +837,46 @@ codec {
+ 
+ &swr0 {
+ 	status = "okay";
++
++	/*
++	 * Two WSA883x (SoundWire 0217:0202) enumerate at unique IDs 1 and 2. SD_N on
++	 * tlmm 178/179 and vreg_s10b as on the X13s; UEFI leaves gpio178/179 as output-high GPIOs.
++	 */
++	left_spkr: speaker@0,1 {
++		compatible = "sdw10217020200";
++		reg = <0 1>;
++		qcom,port-mapping = <1 2 3 7>;
++		pinctrl-0 = <&spkr_1_sd_n_default>;
++		pinctrl-names = "default";
++		powerdown-gpios = <&tlmm 178 GPIO_ACTIVE_LOW>;
++		vdd-supply = <&vreg_s10b>;
++		#thermal-sensor-cells = <0>;
++		sound-name-prefix = "SpkrLeft";
++		#sound-dai-cells = <0>;
++	};
++
++	right_spkr: speaker@0,2 {
++		compatible = "sdw10217020200";
++		reg = <0 2>;
++		qcom,port-mapping = <4 5 6 8>;
++		pinctrl-0 = <&spkr_2_sd_n_default>;
++		pinctrl-names = "default";
++		powerdown-gpios = <&tlmm 179 GPIO_ACTIVE_LOW>;
++		vdd-supply = <&vreg_s10b>;
++		#thermal-sensor-cells = <0>;
++		sound-name-prefix = "SpkrRight";
++		#sound-dai-cells = <0>;
++	};
+ };
+ 
+ &swr1 {
+ 	status = "okay";
+ 
+-	wcd_rx: codec@0,4 {
+-		compatible = "sdw20217010d00";
+-		reg = <0 4>;
+-		qcom,rx-port-mapping = <1 2 3 4 5>;
+-	};
+ };
+ 
+ &swr2 {
+ 	status = "okay";
+ 
+-	wcd_tx: codec@0,3 {
+-		compatible = "sdw20217010d00";
+-		reg = <0 3>;
+-		qcom,tx-port-mapping = <1 1 2 3>;
+-	};
+ };
+ 
+ &txmacro {
+@@ -1311,6 +1266,26 @@ qup_spi20_data23: qup-spi20-data23-state {
+ 		bias-disable;
+ 	};
+ 
++	spkr_1_sd_n_default: spkr-1-sd-n-default-state {
++		perst-n-pins {
++			pins = "gpio178";
++			function = "gpio";
++			drive-strength = <16>;
++			bias-disable;
++			output-high;
++		};
++	};
++
++	spkr_2_sd_n_default: spkr-2-sd-n-default-state {
++		perst-n-pins {
++			pins = "gpio179";
++			function = "gpio";
++			drive-strength = <16>;
++			bias-disable;
++			output-high;
++		};
++	};
++
+ 	ts_en: ts-en-state {
+ 		pins = "gpio32";
+ 		function = "gpio";
+@@ -1331,14 +1306,6 @@ ts_reset_n: ts-reset-n-state {
+ 		bias-disable;
+ 	};
+ 
+-	wcd_default: wcd-default-state {
+-		reset-pins {
+-			pins = "gpio106";
+-			function = "gpio";
+-			bias-disable;
+-		};
+-	};
+-
+ 	wlan_en: wlan-en-state {
+ 		pins = "gpio134";
+ 		function = "gpio";

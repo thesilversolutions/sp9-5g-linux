@@ -1,0 +1,19 @@
+[Unit]
+Description=Arcata: close open audio PCMs before sleep so the ADSP can sleep (PipeWire card profile off/back)
+# before sleep.target = before systemd-suspend.service freezes user.slice; stopped (restore) when sleep.target
+# stops after resume, i.e. after the thaw
+Before=sleep.target
+StopWhenUnneeded=yes
+# Note: with audio open this delays the suspend by up to ~13 s (2 x 3 s pw-cli timeouts + 1 s close wait + 6 s settle;
+# normally ~6.2 s), on top of logind's 10 s inhibitor cap, which does not cover it.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutSec=15
+ExecStart=/usr/local/sbin/arcata-audio-sleep off
+# ExecStopPost (not ExecStop): also runs when the off step failed or timed out, so the speakers never stay off
+ExecStopPost=/usr/local/sbin/arcata-audio-sleep restore
+
+[Install]
+WantedBy=sleep.target

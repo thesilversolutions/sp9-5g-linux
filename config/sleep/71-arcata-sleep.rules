@@ -1,0 +1,6 @@
+# arcata deep sleep (installed to /etc/udev/rules.d/)
+# USB: no wakeup from the two dwc3 controllers, so the USB3 PHYs power down in suspend and XO can turn off.
+# The Type Cover is on the Surface EC (SAM), not USB, so the keyboard/lid still wake the tablet.
+ACTION=="add|change", SUBSYSTEM=="platform", KERNEL=="a6f8800.usb|a600000.usb|a8f8800.usb|a800000.usb", ATTR{power/wakeup}="disabled"
+# PCIe root ports of the modem (0004) and Wi-Fi (0006): their WAKE# lines otherwise wake the tablet at once.
+ACTION=="add|change", SUBSYSTEM=="pci", KERNEL=="0004:00:00.0|0006:00:00.0", ATTR{power/wakeup}="disabled"

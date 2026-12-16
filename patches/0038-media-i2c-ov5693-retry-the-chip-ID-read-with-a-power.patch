@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 20:54:24 +0000
+Subject: [PATCH] media: i2c: ov5693: retry the chip ID read with a power cycle
+
+On the Surface Pro 9 5G the front OV5693 shares its DOVDD supply (PM8008
+LDO3) with the IR camera. When that supply was already up before the
+OV5693's own power-up, the chip ID read at probe timed out on about one
+boot in three. Power the sensor down, wait 100 ms and retry, up to four
+times. A wrong chip ID still fails at once.
+
+A safety net: with the camera resets held low from boot (board DT) the
+retry has not triggered since, so the retry path itself is untested.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/i2c/ov5693.c | 22 +++++++++++++++++++++-
+ 1 file changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/i2c/ov5693.c b/drivers/media/i2c/ov5693.c
+index f526323ef..8342bc05e 100644
+--- a/drivers/media/i2c/ov5693.c
++++ b/drivers/media/i2c/ov5693.c
+@@ -132,6 +132,8 @@ static const char * const ov5693_supply_names[] = {
+ 
+ #define OV5693_NUM_SUPPLIES	ARRAY_SIZE(ov5693_supply_names)
+ 
++#define OV5693_DETECT_RETRIES	4
++
+ struct ov5693_device {
+ 	struct device *dev;
+ 	struct regmap *regmap;
+@@ -1283,6 +1285,7 @@ static int ov5693_check_hwcfg(struct ov5693_device *ov5693)
+ 
+ static int ov5693_probe(struct i2c_client *client)
+ {
++	unsigned int i;
+ 	struct ov5693_device *ov5693;
+ 	u32 xvclk_rate;
+ 	int ret = 0;
+@@ -1352,7 +1355,24 @@ static int ov5693_probe(struct i2c_client *client)
+ 	if (ret)
+ 		goto err_media_entity_cleanup;
+ 
+-	ret = ov5693_detect(ov5693);
++	/*
++	 * The chip ID read can fail (I2C timeout) when the sensor's I/O supply was
++	 * already up before this power-up, e.g. a supply shared with another sensor
++	 * that probed first. A full power cycle clears it; retry a few times.
++	 */
++	for (i = 0; ; i++) {
++		ret = ov5693_detect(ov5693);
++		if (!ret || ret == -ENODEV || i == OV5693_DETECT_RETRIES)
++			break;
++
++		dev_warn(&client->dev, "chip ID read failed (%d), power cycling (retry %u)\n",
++			 ret, i + 1);
++		ov5693_sensor_powerdown(ov5693);
++		msleep(100);
++		ret = ov5693_sensor_powerup(ov5693);
++		if (ret)
++			goto err_media_entity_cleanup;
++	}
+ 	if (ret)
+ 		goto err_powerdown;
+ 

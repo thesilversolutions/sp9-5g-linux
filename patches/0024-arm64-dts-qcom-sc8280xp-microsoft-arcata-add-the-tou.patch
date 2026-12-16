@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Fri, 20 Nov 2026 18:00:00 +0000
+Subject: [PATCH] arm64: dts: qcom: sc8280xp-microsoft-arcata: add the
+ touch/pen digitizer
+
+The Surface Pro 9 5G touch/pen digitizer ("Surface Touch G6", MSHW0274,
+HID 045E:0C38) is a HID-over-SPI device on spi20. The DSDT's
+HID-over-SPI _DSM gives read opcode 0xEB and write opcode 0xE2 (quad
+I/O), so the SE runs as QSPI 1-4-4 over all six qup20 pins through GPI
+DMA, as on the Surface Pro 11. Describe the digitizer, its fixed
+regulator (TLMM 32, 300 ms power-up delay from the DSDT), interrupt
+(TLMM 93) and reset (TLMM 99), and the qup20 pin states.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ .../dts/qcom/sc8280xp-microsoft-arcata.dts    | 98 +++++++++++++++++++
+ 1 file changed, 98 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+index 776347381..46eeac313 100644
+--- a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+@@ -5,6 +5,7 @@
+ 
+ /dts-v1/;
+ 
++#include <dt-bindings/dma/qcom-gpi.h>
+ #include <dt-bindings/gpio/gpio.h>
+ #include <dt-bindings/input/gpio-keys.h>
+ #include <dt-bindings/input/input.h>
+@@ -22,6 +23,21 @@ aliases {
+ 		serial1 = &uart2;
+ 	};
+ 
++	vreg_ts: regulator-ts {
++		compatible = "regulator-fixed";
++
++		regulator-name = "VREG_TS";
++
++		gpio = <&tlmm 32 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++
++		/* DSDT GTCH _PS0: power on, Sleep(300), then release reset */
++		startup-delay-us = <300000>;
++
++		pinctrl-0 = <&ts_en>;
++		pinctrl-names = "default";
++	};
++
+ 	wcd938x: audio-codec {
+ 		compatible = "qcom,wcd9380-codec";
+ 
+@@ -569,6 +585,45 @@ &gpi_dma1 {
+ 	status = "okay";
+ };
+ 
++&spi20 {
++	/*
++	 * Surface Pro 9 5G touch/pen digitizer ("GTCH", MSHW0274, HID 045E:0C38). The DSDT's
++	 * HID-over-SPI _DSM gives read opcode 0xEB / write opcode 0xE2 (quad I/O), so the SE runs
++	 * as QSPI 1-4-4 over all six qup20 pins, as on the Surface Pro 11 (x1-microsoft-denali).
++	 */
++	compatible = "qcom,geni-spi-qspi";
++
++	dmas = <&gpi_dma2 0 4 QCOM_GPI_QSPI>,
++	       <&gpi_dma2 1 4 QCOM_GPI_QSPI>;
++
++	pinctrl-0 = <&qup_spi20_data_clk>, <&qup_spi20_cs>, <&qup_spi20_data23>;
++	pinctrl-names = "default";
++
++	status = "okay";
++
++	touchscreen@0 {
++		/* Windows names it "Surface Touch G6", the Surface Pro 11's digitizer family */
++		compatible = "microsoft,g6-touch-digitizer", "hid-over-spi";
++		reg = <0>;
++
++		interrupts-extended = <&tlmm 93 IRQ_TYPE_EDGE_FALLING>;
++		spi-max-frequency = <40000000>;
++
++		reset-gpios = <&tlmm 99 GPIO_ACTIVE_LOW>;
++
++		vdd-supply = <&vreg_ts>;
++
++		pinctrl-0 = <&ts_int_n>, <&ts_reset_n>;
++		pinctrl-names = "default";
++
++		input-report-header-address = <0x1000>;
++		input-report-body-address = <0x1004>;
++		output-report-address = <0x2000>;
++		read-opcode = /bits/ 8 <0xeb>;
++		write-opcode = /bits/ 8 <0xe2>;
++	};
++};
++
+ &gpi_dma2 {
+ 	status = "okay";
+ };
+@@ -1233,6 +1288,49 @@ sel-pins {
+ 		};
+ 	};
+ 
++	qup_spi20_data_clk: qup-spi20-data-clk-state {
++		/* IO1, IO0, CLK */
++		pins = "gpio87", "gpio88", "gpio89";
++		function = "qup20";
++		drive-strength = <8>;
++		bias-disable;
++	};
++
++	qup_spi20_cs: qup-spi20-cs-state {
++		pins = "gpio90";
++		function = "qup20";
++		drive-strength = <8>;
++		bias-disable;
++	};
++
++	qup_spi20_data23: qup-spi20-data23-state {
++		/* IO2, IO3 */
++		pins = "gpio91", "gpio92";
++		function = "qup20";
++		drive-strength = <8>;
++		bias-disable;
++	};
++
++	ts_en: ts-en-state {
++		pins = "gpio32";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
++	ts_int_n: ts-int-n-state {
++		pins = "gpio93";
++		function = "gpio";
++		bias-disable;
++	};
++
++	ts_reset_n: ts-reset-n-state {
++		pins = "gpio99";
++		function = "gpio";
++		drive-strength = <2>;
++		bias-disable;
++	};
++
+ 	wcd_default: wcd-default-state {
+ 		reset-pins {
+ 			pins = "gpio106";

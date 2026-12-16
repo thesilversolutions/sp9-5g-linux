@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Wed, 4 Nov 2026 20:40:22 +0000
+Subject: [PATCH] pmdomain: core: drop device performance states across system
+ suspend
+
+genpd drops a device's performance state when the device runtime
+suspends, but not when its domain is powered off for system suspend.
+Devices that stay runtime active across system suspend keep their vote,
+and a powered-off subdomain keeps passing it to its parent.
+
+On SC8280XP the PCIe and USB controllers have a fixed required-opps
+(rpmhpd_opp_nom). In s2idle their GDSCs power off, but they still hold
+CX at NOM, so CX never collapses.
+
+Drop the device's performance state in genpd_finish_suspend() after the
+domain is powered off, as genpd_runtime_suspend() does, and restore it
+in genpd_finish_resume() before powering the domain on. Devices enabled
+for system wakeup keep their vote (dropping USB's level with USB wakeup
+on reset the SoC or caused a PSCI deny storm).
+
+Each drop is logged with dev_dbg().
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/pmdomain/core.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
+index e8473f533..1c570b719 100644
+--- a/drivers/pmdomain/core.c
++++ b/drivers/pmdomain/core.c
+@@ -1639,6 +1639,20 @@ static int genpd_finish_suspend(struct device *dev,
+ 	genpd_lock(genpd);
+ 	genpd->suspended_count++;
+ 	genpd_sync_power_off(genpd, true, 0);
++	/*
++	 * Like runtime suspend: drop the device's performance state vote, so that
++	 * a device which stays runtime active across system suspend (e.g. with a
++	 * fixed required-opps) doesn't keep its parent domain's level up while
++	 * the system sleeps. A device enabled for system wakeup keeps its vote: it
++	 * may have to stay functional (e.g. a USB controller waking on a
++	 * connect), and dropping its level under it is not safe.
++	 */
++	if (!pm_runtime_status_suspended(dev) && !device_may_wakeup(dev)) {
++		if (dev_gpd_data(dev)->performance_state)
++			dev_dbg(dev, "dropping performance state %u for system suspend\n",
++				dev_gpd_data(dev)->performance_state);
++		dev_gpd_data(dev)->rpm_pstate = genpd_drop_performance_state(dev);
++	}
+ 	genpd_unlock(genpd);
+ 
+ 	return 0;
+@@ -1684,6 +1698,10 @@ static int genpd_finish_resume(struct device *dev,
+ 		return resume_noirq(dev);
+ 
+ 	genpd_lock(genpd);
++	if (!pm_runtime_status_suspended(dev)) {
++		genpd_restore_performance_state(dev, dev_gpd_data(dev)->rpm_pstate);
++		dev_gpd_data(dev)->rpm_pstate = 0;
++	}
+ 	genpd_sync_power_on(genpd, true, 0);
+ 	genpd->suspended_count--;
+ 	genpd_unlock(genpd);

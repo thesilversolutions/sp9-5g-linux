@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Fri, 20 Nov 2026 18:00:00 +0000
+Subject: [PATCH] arm64: dts: qcom: sc8280xp-microsoft-arcata: sleep fixes
+ (vreg_l9d, CDSP)
+
+- vreg_l9d always on: besides the primary USB PHYs it also feeds the
+  pcie4 (Wi-Fi) link, which dies when the PHYs release it in suspend and
+  resets the SoC on the next Wi-Fi access. Describing the real consumer
+  would be the proper fix.
+- CDSP disabled: it is unused here, and a stopped CDSP leaves DRV votes
+  that block CX collapse.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+index 2bbf98bff..2f016a2dd 100644
+--- a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+@@ -594,6 +594,8 @@ vreg_l9d: ldo9 {
+ 			regulator-min-microvolt = <912000>;
+ 			regulator-max-microvolt = <912000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			/* l9d also feeds the pcie4 (Wi-Fi) link, which dies when the prim USB PHYs turn it off */
++			regulator-always-on;
+ 		};
+ 	};
+ };
+@@ -869,7 +871,8 @@ &remoteproc_adsp {
+ &remoteproc_nsp0 {
+ 	firmware-name = "qcom/sc8280xp/MICROSOFT/SurfacePro9/qccdsp8280.mbn";
+ 
+-	status = "okay";
++	/* CDSP unused and never booted (a stopped CDSP leaves DRV votes that block CX collapse) */
++	status = "disabled";
+ };
+ 
+ &rxmacro {

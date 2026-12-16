@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Thu, 12 Nov 2026 18:22:04 +0000
+Subject: [PATCH] media: i2c: vd55g0: system sleep support
+
+A sensor that is streaming at system suspend stayed powered and kept
+its illuminator LED lit for the whole sleep: the driver only had
+runtime PM callbacks, and the stream holds a runtime PM reference.
+
+Suspend: stop the stream (illuminator off, synchronously where the LED
+allows it; runtime PM reference dropped) and power the sensor down with
+pm_runtime_force_suspend().
+
+Resume: the stream is not restarted. Qualcomm CAMSS does not reprogram
+its receiver after a system resume, so a restarted sensor streams, with
+the illuminator lit, into a receiver that delivers no frames (tested:
+sensor restarted, LED on, 0 frames). The stream is marked stopped, and
+the application's later s_stream(0) is a no-op.
+
+Tested on the Surface Pro 9 5G, IR stream
+running at lid close, three sleeps: illuminator off at suspend and
+after resume, sensor powered down, cam stalls after resume and stops
+cleanly. CX collapsed in the sleep with this final form of the patch
+(136 of 140 s) and in neither of the two sleeps with earlier test
+builds; why those two did not is not known.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/i2c/vd55g0.c | 50 +++++++++++++++++++++++++++++++++++---
+ 1 file changed, 46 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/i2c/vd55g0.c b/drivers/media/i2c/vd55g0.c
+index 9680128d1..68d435b35 100644
+--- a/drivers/media/i2c/vd55g0.c
++++ b/drivers/media/i2c/vd55g0.c
+@@ -982,8 +982,11 @@ static void vd55g0_set_illuminator(struct vd55g0_dev *sensor, bool on)
+ 		sensor->illuminator = led;
+ 	}
+ 
+-	led_set_brightness(sensor->illuminator,
+-			   on ? sensor->illuminator->max_brightness : LED_OFF);
++	/* synchronous where the LED allows it: at system suspend the LED must be off before we return */
++	if (led_set_brightness_sync(sensor->illuminator,
++				    on ? sensor->illuminator->max_brightness : LED_OFF))
++		led_set_brightness(sensor->illuminator,
++				   on ? sensor->illuminator->max_brightness : LED_OFF);
+ #endif
+ }
+ 
+@@ -1274,8 +1277,11 @@ static int vd55g0_s_stream(struct v4l2_subdev *sd, int enable)
+ 
+ 	mutex_lock(&sensor->lock);
+ 
+-	ret = enable ? vd55g0_stream_enable(sensor) :
+-		       vd55g0_stream_disable(sensor);
++	if (!enable && !sensor->streaming)
++		ret = 0;	/* already stopped by a system suspend */
++	else
++		ret = enable ? vd55g0_stream_enable(sensor) :
++			       vd55g0_stream_disable(sensor);
+ 	if (!ret)
+ 		sensor->streaming = enable;
+ 
+@@ -2131,7 +2137,43 @@ static const struct of_device_id vd55g0_dt_ids[] = {
+ };
+ MODULE_DEVICE_TABLE(of, vd55g0_dt_ids);
+ 
++/*
++ * System sleep. Without this a sensor that is streaming at suspend stays powered and keeps its
++ * illuminator LED lit for the whole sleep (the stream holds a runtime PM reference and nobody stops
++ * the sensor).
++ *
++ * Suspend: stop the stream (which switches the illuminator off and drops the runtime PM reference)
++ * and power the sensor down.
++ *
++ * Resume: the stream is NOT restarted. The CSI receiver this sensor is used with (Qualcomm CAMSS)
++ * does not reprogram itself after a system resume, so a restarted sensor would stream, with its
++ * illuminator lit, into a receiver that delivers no frames. The stream is marked stopped instead:
++ * the application sees no more frames, and its later s_stream(0) finds nothing left to stop.
++ */
++static int __maybe_unused vd55g0_suspend(struct device *dev)
++{
++	struct i2c_client *client = to_i2c_client(dev);
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct vd55g0_dev *sensor = to_vd55g0_dev(sd);
++
++	mutex_lock(&sensor->lock);
++	if (sensor->streaming) {
++		dev_info(dev, "system suspend while streaming: stream stopped, it is not restarted on resume\n");
++		vd55g0_stream_disable(sensor);
++		sensor->streaming = false;
++	}
++	mutex_unlock(&sensor->lock);
++
++	return pm_runtime_force_suspend(dev);
++}
++
++static int __maybe_unused vd55g0_resume(struct device *dev)
++{
++	return pm_runtime_force_resume(dev);
++}
++
+ static const struct dev_pm_ops vd55g0_pm_ops = {
++	SET_SYSTEM_SLEEP_PM_OPS(vd55g0_suspend, vd55g0_resume)
+ 	SET_RUNTIME_PM_OPS(vd55g0_power_off, vd55g0_power_on, NULL)
+ };
+ 

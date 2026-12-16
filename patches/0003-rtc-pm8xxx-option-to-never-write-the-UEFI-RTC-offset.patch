@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Wed, 28 Oct 2026 03:19:24 +0000
+Subject: [PATCH] rtc: pm8xxx: option to never write the UEFI RTC offset
+
+On Qualcomm Windows-on-Arm machines the RTC offset lives in a UEFI
+variable. With QCOM_QSEECOM_UEFISECAPP enabled the driver reads it (so
+the RTC reads the right time), but set_time() would write it back
+through uefisecapp, bypassing efivarfs.
+
+Add RTC_DRV_PM8XXX_UEFI_READ_ONLY: when set, writing the offset returns
+-EPERM, so Linux never changes UEFI variables on a dual-boot tablet.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/rtc/Kconfig      |  7 +++++++
+ drivers/rtc/rtc-pm8xxx.c | 10 ++++++++++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/drivers/rtc/Kconfig b/drivers/rtc/Kconfig
+index 05b9233b9..cd039aa0e 100644
+--- a/drivers/rtc/Kconfig
++++ b/drivers/rtc/Kconfig
+@@ -1837,6 +1837,13 @@ config RTC_DRV_PM8XXX
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called rtc-pm8xxx.
+ 
++
++config RTC_DRV_PM8XXX_UEFI_READ_ONLY
++	bool "Never write the PM8xxx RTC offset to UEFI variables"
++	depends on RTC_DRV_PM8XXX && EFI
++	help
++	  Read the RTC offset from the qcom,uefi-rtc-info UEFI variable but
++	  refuse to update it; setting the RTC then fails with -EPERM.
+ config RTC_DRV_TEGRA
+ 	tristate "NVIDIA Tegra Internal RTC driver"
+ 	depends on ARCH_TEGRA || COMPILE_TEST
+diff --git a/drivers/rtc/rtc-pm8xxx.c b/drivers/rtc/rtc-pm8xxx.c
+index e624f848c..56b0476cc 100644
+--- a/drivers/rtc/rtc-pm8xxx.c
++++ b/drivers/rtc/rtc-pm8xxx.c
+@@ -136,6 +136,16 @@ static int pm8xxx_rtc_write_uefi_offset(struct pm8xxx_rtc *rtc_dd, u32 offset)
+ 	efi_status_t status;
+ 	u32 offset_gps;
+ 
++	/*
++	 * With this option Linux never writes UEFI variables (dual boot with
++	 * Windows). The offset is read at probe (so the RTC keeps working) but
++	 * never written back; Windows remains the owner of the RTC offset.
++	 */
++	if (IS_ENABLED(CONFIG_RTC_DRV_PM8XXX_UEFI_READ_ONLY)) {
++		dev_warn_once(dev, "not writing RTC offset to UEFI (read-only)\n");
++		return -EPERM;
++	}
++
+ 	/* Convert from Unix to GPS time offset */
+ 	offset_gps = offset - (u32)RTC_TIMESTAMP_EPOCH_GPS;
+ 

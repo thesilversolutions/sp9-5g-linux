@@ -1,0 +1,135 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Give the built-in Bluetooth controller (WCN6855, on a UART) its address through the device tree.
+#
+# The controller has no address of its own, and the shipped device tree only carries an all-zero placeholder
+# (local-bd-address), which the kernel ignores: the controller would come up "unconfigured" (no adapter) until
+# userspace configures it. Instead, the address goes into the DTB files on this install's ESP, and the kernel reads
+# it at boot like any device-tree address: the controller is never unconfigured and is set up once.
+#
+# Address used, in this order:
+#   1. /etc/arcata/bdaddr, first line, "XX:XX:XX:XX:XX:XX". Put your tablet's Windows Bluetooth address here if you
+#      want Linux to use the same address as Windows (then run: sudo arcata-bt-addr --rewrite; reboot).
+#   2. otherwise a stable address made from /etc/machine-id (locally administered bit set, multicast bit clear).
+#      It is written to /etc/arcata/bdaddr on the first run, so it does not change afterwards.
+# Only an all-zero local-bd-address is ever replaced (a DTB that already has an address is left alone), except
+# with --rewrite.
+#
+# Usage:
+#   arcata-bt-addr              at boot (arcata-bt-addr.service): put the address into every arcata DTB on the ESP
+#                               that has zeros; if the RUNNING device tree has zeros, reboot once so it is used.
+#   arcata-bt-addr --no-reboot  the same, without the reboot (installers)
+#   arcata-bt-addr --rewrite    the same as --no-reboot, but also replace an address that differs from the one in
+#                               /etc/arcata/bdaddr (after you changed that file)
+#   arcata-bt-addr --patch FILE.dtb...   patch the given DTB files (arcata-dt-install calls this before installing)
+set -u
+F=/etc/arcata/bdaddr
+E=/boot/efi/arcata
+DTB=sc8280xp-microsoft-arcata.dtb
+MARK=/var/lib/arcata/bt-addr-rebooted
+# the bluetooth node, in case the running device tree has no local-bd-address to find it by
+NODE_DEFAULT=/soc@0/geniqup@9c0000/serial@988000/bluetooth
+log() { echo "arcata-bt-addr: $*"; }
+
+mode=boot
+case "${1:-}" in
+--no-reboot) mode=noreboot ;;
+--rewrite) mode=rewrite ;;
+--patch) mode=patch; shift ;;
+'') ;;
+*) echo "usage: arcata-bt-addr [--no-reboot | --rewrite | --patch FILE.dtb...]"; exit 2 ;;
+esac
+[ "$mode" = patch ] || [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+command -v fdtput >/dev/null || { log "fdtput missing (package device-tree-compiler)"; exit 1; }
+
+# six hex pairs separated by colons, not all zero
+valid() { echo "$1" | grep -qiE '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$' && [ -n "$(echo "$1" | tr -d ':0')" ]; }
+
+addr=
+[ -r "$F" ] && addr=$(head -n 1 "$F" | tr -d ' \r\t' | tr a-f A-F)
+if [ -n "$addr" ] && ! valid "$addr"; then
+	log "ignoring $F: \"$addr\" is not an address like XX:XX:XX:XX:XX:XX (hex)"
+	addr=
+fi
+if [ -z "$addr" ]; then
+	id=$(cat /etc/machine-id 2>/dev/null)
+	case "$id" in ''|uninitialized) id=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n') ;; esac
+	h=$(printf 'arcata-bdaddr:%s' "$id" | sha256sum | cut -c1-12)
+	b0=$(( (0x$(echo "$h" | cut -c1-2) | 0x02) & 0xFE ))	# first octet: locally administered, unicast
+	addr=$(printf '%02X%s' "$b0" "$(echo "$h" | cut -c3-12)" | tr a-f A-F | sed 's/../&:/g; s/:$//')
+	if [ -s "$F" ]; then
+		log "using generated $addr ($F left as it is: fix or delete it)"
+	else
+		mkdir -p "${F%/*}"
+		echo "$addr" > "$F"
+		log "no address in $F: generated $addr and saved it there"
+	fi
+fi
+# The DT property holds the address bytes in reverse order (little-endian): o1:o2:o3:o4:o5:o6 is stored as o6 o5 o4 o3 o2 o1
+le=$(echo "$addr" | tr A-F a-f | tr ':' '\n' | sed '1!G;h;$!d' | tr '\n' ' ' | sed 's/ $//')
+# the same bytes as fdtget -t bx prints them (no leading zero)
+le_get=$(for b in $le; do printf '%x ' "0x$b"; done | sed 's/ $//')
+
+# node path of the bluetooth node: from the running device tree, else the default
+node=
+p=$(find /sys/firmware/devicetree/base -name local-bd-address -path '*/bluetooth/*' 2>/dev/null | head -n 1)
+[ -n "$p" ] && node=${p#/sys/firmware/devicetree/base} && node=${node%/local-bd-address}
+[ -n "$node" ] || node=$NODE_DEFAULT
+
+# patch_one FILE: put the address into FILE if its local-bd-address is all zero (or differs, with --rewrite).
+# Prints what it did; returns 0 if FILE now has the address, 1 if it was left as it is / failed.
+patch_one() {
+	f=$1
+	cur=$(fdtget -t bx "$f" "$node" local-bd-address 2>/dev/null) || { log "$f: no local-bd-address at $node; left as it is"; return 1; }
+	[ "$cur" = "$le_get" ] && return 0
+	if [ -n "$(echo "$cur" | tr -d ' 0')" ] && [ "$mode" != rewrite ]; then
+		log "$f: has another address ($cur); left as it is (--rewrite replaces it)"
+		return 1
+	fi
+	t="$f.bt-new"
+	cp "$f" "$t" && fdtput -t bx "$t" "$node" local-bd-address $le &&
+		[ "$(fdtget -t bx "$t" "$node" local-bd-address)" = "$le_get" ] && mv "$t" "$f" ||
+		{ rm -f "$t"; log "$f: patching failed"; return 1; }
+	log "$f: local-bd-address set to $addr"
+	return 0
+}
+
+if [ "$mode" = patch ]; then
+	rc=0
+	for f in "$@"; do patch_one "$f" || rc=1; done
+	exit $rc
+fi
+
+# boot / --no-reboot / --rewrite: every arcata DTB on THIS install's ESP (current, GRUB "PREVIOUS device tree",
+# GRUB "PREVIOUS kernel", and any other boot entry's folder under arcata/; history/ is an archive and stays as it
+# is). The internal disk has Windows' ESP as well: only ever write to the one in /etc/arcata/ids.
+. /etc/arcata/ids 2>/dev/null || true
+if ! mountpoint -q /boot/efi; then
+	log "/boot/efi is not mounted; nothing patched"; exit 1
+elif [ -z "${ESP_UUID:-}" ] || [ "$(findmnt -no UUID /boot/efi | tr a-f A-F)" != "$ESP_UUID" ]; then
+	log "/boot/efi is not this install's ESP (ESP_UUID in /etc/arcata/ids); nothing patched"; exit 1
+fi
+find "$E" -path "$E/history" -prune -o -name "$DTB" -type f -print | sort | while read -r f; do
+	patch_one "$f"
+done
+sync
+
+running=$(od -An -tx1 "/sys/firmware/devicetree/base$node/local-bd-address" 2>/dev/null | tr -d ' \n')
+if [ -z "$running" ] || [ -n "$(echo "$running" | tr -d 0)" ]; then
+	# the running device tree has an address (or no placeholder at all): nothing more to do
+	rm -f "$MARK"
+	exit 0
+fi
+if [ "$mode" != boot ]; then
+	log "the running device tree has the all-zero placeholder: reboot to use the address"
+	exit 0
+fi
+if [ -e "$MARK" ]; then
+	# rebooted once already and still zero: the DTB this boot used is not one of those above. Do not loop.
+	log "the running device tree still has the all-zero placeholder after a reboot (booted a DTB not on the ESP?);"
+	log "not rebooting again: Bluetooth stays without an address on this boot"
+	exit 0
+fi
+mkdir -p "${MARK%/*}" && touch "$MARK" && sync
+log "the running device tree has the all-zero placeholder: rebooting once to use $addr"
+systemctl --no-block reboot
