@@ -23,7 +23,8 @@ Overview:
 - The Type Cover or a USB keyboard: the first boot asks questions on a text screen.
 - A Linux build machine. The scripts were used on an x86_64 Ubuntu 26.04 machine (cross-compiling the kernel, and
   running an arm64 VM under QEMU for the image; not repeated since the cleanup), and natively on arm64 Ubuntu
-  running on the tablet itself (not WSL), which is how this repository was last built and tested.
+  running on the tablet itself (not WSL), which is how this repository was last built and tested. A user has also
+  built it natively on the tablet under Ubuntu 27.04.
   Plan for about 40 GB of disk space. The image step under QEMU emulation is slow (hours for the first build;
   later builds reuse a cached base system).
 
@@ -41,9 +42,13 @@ scripts stop with an error when a tool is missing.
 
 ## 1. Build the kernel
 
+First get this repository to `/work` (or anywhere, with `WORK=...`), then the kernel source inside it:
+
 ```bash
-mkdir -p /work/out /work/vm          # if your checkout is at /work
+sudo mkdir -p /work && sudo chown "$USER": /work
+git clone https://github.com/thesilversolutions/sp9-5g-linux.git /work
 cd /work
+mkdir -p out vm
 git clone --depth 1 --branch v7.3 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git linux
 ./verify-public-series.sh linux      # optional: the patches give the expected tree (prints IDENTICAL)
 cd linux
