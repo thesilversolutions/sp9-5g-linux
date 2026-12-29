@@ -7,7 +7,7 @@ Microsoft SQ3 chip (Qualcomm Snapdragon 8cx Gen 3, SC8280XP; codename "arcata").
 project.
 
 This repository has:
-- `patches/`: 65 kernel patches on Linux v7.3 (touch and pen, audio, cameras, sleep, ...). See `patches/README.md`.
+- `patches/`: 66 kernel patches on Linux v7.3 (touch and pen, audio, cameras, sleep, ...). See `patches/README.md`.
 - `scripts/`: the scripts that build a bootable USB stick image and a dual-boot kit for the internal disk.
 - `config/`: the kernel config and the system configuration the image installs.
 - `tools/`, `extras/`: helper tools, and optional extras that are off by default (`extras/README.md`).

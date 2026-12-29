@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 01:38:40 +0000
+Subject: [PATCH] phy: qcom: qmp-combo: do not disable the pipe clock twice
+
+When the USB PHY does not start, qmp_combo_usb_power_on() disables the
+pipe clock and its caller then does it again through
+qmp_combo_com_exit(), which owns the clock since it is enabled in
+qmp_combo_com_init(). This gives "already disabled" and "already
+unprepared" clock warnings.
+
+When the DP side already holds the PHY (init_count 1 -> 2), the clock
+belongs to the DP side's qmp_combo_com_init(), and the error path turned
+it off under a live DP PHY. qmp_combo_typec_switch_set() and
+qmp_combo_typec_mux_set() call qmp_combo_usb_power_on() after a forced
+qmp_combo_com_init() and ignore its result, with the same imbalance.
+
+Leave the clock to qmp_combo_com_init() and qmp_combo_com_exit().
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/phy/qualcomm/phy-qcom-qmp-combo.c | 7 +------
+ 1 file changed, 1 insertion(+), 6 deletions(-)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+index c39ced168..e99b0a410 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -4260,15 +4260,10 @@ static int qmp_combo_usb_power_on(struct phy *phy)
+ 			PHY_INIT_COMPLETE_TIMEOUT);
+ 	if (ret) {
+ 		dev_err(qmp->dev, "phy initialization timed-out\n");
+-		goto err_disable_pipe_clk;
++		return ret;
+ 	}
+ 
+ 	return 0;
+-
+-err_disable_pipe_clk:
+-	clk_disable_unprepare(qmp->pipe_clk);
+-
+-	return ret;
+ }
+ 
+ static int qmp_combo_usb_power_off(struct phy *phy)

@@ -1,6 +1,6 @@
 # Kernel patch series
 
-65 patches on Linux **v7.3**, grouped by topic. With them, v7.3 runs the Surface Pro 9 5G (SC8280XP, codename
+66 patches on Linux **v7.3**, grouped by topic. With them, v7.3 runs the Surface Pro 9 5G (SC8280XP, codename
 "arcata"): touch and pen, speakers and microphones, cameras (with the camera indicator LEDs and rear
 autofocus), video decode, and deep sleep. `series` lists the order.
 
@@ -24,9 +24,12 @@ and compares the result with the recorded tree:
 - **Base:** the v7.3 release tarball tree `f15369adcdc94462de719fb411f04195ef8a9cac`. The git tag v7.3
   (`c03c1a145`, tree `30fd2ef8...`) differs from it by one file, `Documentation/.renames.txt`, which the tarball
   leaves out. The script handles both.
-- **Result:** tree `34b8778f2ff4f709716fa40f06fb96e9b0c8cc82`.
+- **Result:** tree `722fabb624433156137dbfd7a7838fd24cd59007`.
 
-This tree is the kernel the test tablet runs daily (arcata77, tree `5e22d67b793c`), with two
+The test tablet's daily kernel (arcata79) is this tree plus one device-tree change held back for now: the bottom
+USB-C port's QMP PHY supply moved to vreg_l6b, which makes that port work after sleep; it goes in once a
+first-sleep power question is settled. Its previous daily kernel (arcata77, tree `5e22d67b793c`) matched patches
+0001-0065 exactly, with two
 intended differences, both in the device tree: in patch 0001 the Bluetooth address is an all-zero placeholder
 instead of one tablet's real address (see "Bluetooth address" below), and in patch 0049 three comment lines of the
 rear focus motor node no longer carry bring-up dates. Nothing else differs.
@@ -42,6 +45,7 @@ rear focus motor node no longer carry bring-up dates. Nothing else differs.
 | display | 0027-0028 | dispcc-sc8280xp restores its PLL/RCG state after a power collapse; drm/msm skips the hardware part of a commit when the display does not power up |
 | cameras | 0029-0049 | PM8008 without an IRQ, CCI completion init, camcc fixes, ov13858 DT support/flips/gain range, ov5693 flip/retry, camss two sensors on one CSIPHY, DMABUF cache sync, stop a running stream at system suspend, the ST VD55G0 IR sensor driver and four fixes for it (one lights the privacy LED for the IR camera), the dw9719 focus motor driver with an optional I/O supply and power only while focusing (rear autofocus), the cameras, their indicator LEDs and the rear focus motor in the DT |
 | USB | 0050 | dwc3 tells xhci-plat that the core was reset on resume (the top USB-C port works after sleep), except on a controller whose reinit failed (the bottom port after a sleep: no forced reset, so later sleeps are not disturbed) |
+| USB PHY | 0066 | qmp-combo: the USB power-on error path no longer disables the pipe clock that qmp_combo_com_init() owns (double disable, or the clock switched off under a live DP PHY) |
 | video | 0051-0052 | iris: a stuck core no longer blocks system suspend; iris enabled in the DT |
 | sleep / power | 0053-0061 | Ulf Hansson's CPU PM domain series (5, from linux-next, not changed here); interconnect keepalive for PCI0/SN4 (fixes a reset on wake from s2idle); genpd drops performance states in system suspend; Surface aggregator EC sleep notifications selectable (default 29); DT: vreg_l9d always on, CDSP off |
 | cameras across sleep | 0062-0065 | camss: forget the VFE output buffers once returned (no double completion), stop the whole pipeline when a subdev fails to start or stop, only stop a stream at system suspend if it was started; ov5693: power the sensor off in system suspend. With them the front and rear cameras stream again after a lid sleep |
@@ -121,6 +125,7 @@ lines differ from the originals.
 | 0063 | media: qcom: camss: stop the whole pipeline on stream errors | ours |
 | 0064 | media: qcom: camss: only stop a started stream at system suspend | ours |
 | 0065 | media: i2c: ov5693: power the sensor off in system suspend | ours |
+| 0066 | phy: qcom: qmp-combo: do not disable the pipe clock twice | ours |
 
 Our patches carry `Assisted-by: Claude (Anthropic)` and a `Signed-off-by:` line (Developer Certificate of Origin).
 
