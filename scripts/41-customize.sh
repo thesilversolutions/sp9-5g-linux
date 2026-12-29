@@ -537,6 +537,19 @@ install -m 0755 $S/arcata-audio-sleep "$ROOT/usr/local/sbin/arcata-audio-sleep"
 install -m 0644 $S/arcata-audio-sleep.service "$ROOT/etc/systemd/system/"
 inr systemctl enable arcata-sleep.timer arcata-audio-sleep.service
 
+# GNOME locks without the slide-down animation at suspend (config/gnome/arcata-quick-lock@arcata): with the lid
+# closed the animation may never finish, so logind waited for its inhibitor timeout before every such sleep.
+# Installed system-wide and added to org.gnome.shell enabled-extensions for every user, keeping the distribution's
+# defaults (read from the schemas here) in the list. A user can switch it off in the Extensions app.
+QL=arcata-quick-lock@arcata
+install -d "$ROOT/usr/share/gnome-shell/extensions/$QL"
+install -m 0644 "$WORK/config/gnome/$QL/metadata.json" "$WORK/config/gnome/$QL/extension.js" \
+	"$ROOT/usr/share/gnome-shell/extensions/$QL/"
+cur=$(inr env GSETTINGS_BACKEND=memory gsettings get org.gnome.shell enabled-extensions 2>/dev/null || echo "@as []")
+new=$(python3 -c 'import ast,sys; c=ast.literal_eval(sys.argv[1].removeprefix("@as ").strip()); u=sys.argv[2]; print(str(c+([u] if u not in c else [])))' "$cur" "$QL")
+printf '[org.gnome.shell]\nenabled-extensions=%s\n' "$new" > "$ROOT/usr/share/glib-2.0/schemas/90_arcata-quick-lock.gschema.override"
+inr glib-compile-schemas /usr/share/glib-2.0/schemas
+
 # Bluetooth address: the controller has none of its own and the DT only has an all-zero placeholder, so a oneshot
 # writes one into the DTBs on the ESP (/etc/arcata/bdaddr if present, else a stable address made from the machine-id,
 # saved there) and reboots once, before GDM, on the first boot. arcata-dt-install patches every DTB it installs.

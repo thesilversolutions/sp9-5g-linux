@@ -191,6 +191,7 @@ chk "ids: LAYOUT=$LAYOUT and ESP UUID for the guard" bash -c "grep -qx LAYOUT=$L
 chk "initrd: nvme + PCIe PHY modules (internal root)" bash -c "chroot $R lsinitramfs /boot/initrd.img-$KVER | grep -q '/nvme.ko' && chroot $R lsinitramfs /boot/initrd.img-$KVER | grep -q 'phy-qcom-qmp-pcie.ko'"
 chk "initramfs: no USB-C wait when root is not on USB" bash -c "grep -q root_not_usb $R/etc/initramfs-tools/scripts/init-premount/arcata-firmware && chroot $R lsinitramfs /boot/initrd.img-$KVER | grep -q init-premount/arcata-firmware"
 chk "no script in the image names /dev/sda or another fixed disk" bash -c "! grep -lE '/dev/(sd[a-z]|nvme[0-9]|vd[a-z])' $R/usr/local/sbin/arcata-* $R/etc/initramfs-tools/scripts/init-premount/arcata-firmware $R/etc/fstab"
+chk "GNOME quick-lock extension installed and enabled by default" bash -c "test -f $R/usr/share/gnome-shell/extensions/arcata-quick-lock@arcata/extension.js && chroot $R env GSETTINGS_BACKEND=memory gsettings get org.gnome.shell enabled-extensions | grep -q arcata-quick-lock@arcata"
 chk "grub.cfg: default entry cmdline as specified" bash -c "sed -n '/^menuentry \"Ubuntu 26.10 (Arcata)\" {/,/}/p' $R/boot/efi/EFI/BOOT/grub.cfg | grep -q 'linux /arcata/vmlinuz root=PARTUUID=$ROOT_PARTUUID rootwait ro clk_ignore_unused pd_ignore_unused arm64.nopauth efi=noruntime quiet splash'"
 if [ "$LAYOUT" = nvme ]; then
 	chk "nvme: GRUB also at EFI/arcata/grubaa64.efi (== BOOTAA64.EFI)" cmp $R/boot/efi/EFI/arcata/grubaa64.efi $R/boot/efi/EFI/BOOT/BOOTAA64.EFI

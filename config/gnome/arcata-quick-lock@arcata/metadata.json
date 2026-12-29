@@ -1,0 +1,7 @@
+{
+  "uuid": "arcata-quick-lock@arcata",
+  "name": "Arcata quick lock",
+  "description": "Lock the screen without the slide-down animation, so that sleep does not wait for an animation that may never finish once the lid is closed.",
+  "shell-version": ["51"],
+  "session-modes": ["user", "unlock-dialog"]
+}

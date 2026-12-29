@@ -10,9 +10,10 @@ Current issues, as seen on the test tablet. Most of them are being worked on; no
   Rarely the tablet does not wake at all: the screen stays dark and nothing restarts; hold Power to switch it off.
   This was seen once, on a stick boot that had touch-controller timeouts (`spi_hid ... -110` in `dmesg`) earlier in
   the same boot. Still under investigation.
-- **Bottom USB-C port stops working after the first sleep** of each boot, until the next reboot. Use the top port
+- **Bottom USB-C port stops working after the first sleep** of each boot, until the next reboot. A fix (the port's
+  PHY supply in the device tree) works on the test tablet and is being checked before it goes into the series. Use the top port
   for devices you need after a sleep. The cause is the port's USB PHY, which does not lock again after the sleep
-  (`phy initialization timed-out` in the kernel log); that is not fixed. What is fixed: the kernel no longer tries
+  (`phy initialization timed-out` in the kernel log); that is not fixed in this series yet. What is fixed: the kernel no longer tries
   to reset the dead port's controller on later wakes. That reset never finished, and it made every later suspend
   fail once and retry (about a second; one of the resets above happened on that path). Now the kernel logs
   `core reinit failed on resume (-110), not resetting the xHC from now on` once for the bottom port's controller
