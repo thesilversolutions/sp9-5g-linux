@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 23:45:19 +0000
+Subject: [PATCH] media: qcom: camss: forget the VFE output buffers once they
+ are returned
+
+vfe_flush_buffers() completes the two buffers owned by the hardware but
+keeps the pointers in output->buf[]. A second flush before the next
+stream start then completes them again:
+
+  WARNING: videobuf2-core.c:1181 at vb2_buffer_done
+   vfe_flush_buffers
+   video_stop_streaming
+   __vb2_queue_cancel
+
+This happens when a stream stopped at system suspend is later stopped by
+userspace. It can also happen when a stream start fails while another
+line keeps the VFE powered; the buffers may have been freed by then.
+
+Clear the pointers, as is already done for last_buffer.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/platform/qcom/camss/camss-vfe.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platform/qcom/camss/camss-vfe.c
+index 319d19158..1bb9a1239 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c
+@@ -1191,11 +1191,15 @@ int vfe_flush_buffers(struct camss_video *vid,
+ 
+ 	vfe_buf_flush_pending(output, state);
+ 
+-	if (output->buf[0])
++	if (output->buf[0]) {
+ 		vb2_buffer_done(&output->buf[0]->vb.vb2_buf, state);
++		output->buf[0] = NULL;
++	}
+ 
+-	if (output->buf[1])
++	if (output->buf[1]) {
+ 		vb2_buffer_done(&output->buf[1]->vb.vb2_buf, state);
++		output->buf[1] = NULL;
++	}
+ 
+ 	if (output->last_buffer) {
+ 		vb2_buffer_done(&output->last_buffer->vb.vb2_buf, state);

@@ -6,6 +6,8 @@
 # libcamera.so and the IPA are built together (same signing key); Ubuntu's other IPA modules then load isolated.
 # Source: upstream v0.7.0 + Ubuntu 0.7.0-1ubuntu2 debian/patches (same exported symbols, python3-libcamera works)
 # + config/camera/libcamera/*.patch, built with Ubuntu's paths (--prefix=/usr, libexec/aarch64-linux-gnu) and GPU debayer.
+# Patches: 0001-0002 tuning; 0003 sets the media links on every configure (cameras after a sleep); 0004 releases
+# the V4L2 buffer cache entry when QBUF fails (its error path has not been hit on hardware yet).
 # Afterwards, as yourself: systemctl --user restart wireplumber pipewire
 # Licence: the *.patch files here change libcamera (https://libcamera.org/), so each change is under the licence
 # of the libcamera file it changes (each file's SPDX line names it; the library is mostly LGPL-2.1-or-later),

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 23:45:19 +0000
+Subject: [PATCH] media: qcom: camss: only stop a started stream at system
+ suspend
+
+vb2_is_streaming() is already true between STREAMON and the moment
+enough buffers are queued. prepare_streaming() has powered the pipeline
+up by then, but start_streaming() has not run, so there is no media
+pipeline to stop. Release the power only in that case.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/platform/qcom/camss/camss-video.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-video.c b/drivers/media/platform/qcom/camss/camss-video.c
+index b14fed4f6..b385677ae 100644
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -419,7 +419,9 @@ void msm_video_suspend(struct camss_video *video)
+ 	if (vb2_is_streaming(q) && !video->stopped_for_sleep) {
+ 		dev_info(video->camss->dev, "%s: streaming at system suspend, stopping it\n",
+ 			 video_device_node_name(&video->vdev));
+-		video_stop_streaming(q);
++		/* STREAMON without enough buffers: powered up, but not started */
++		if (vb2_start_streaming_called(q))
++			video_stop_streaming(q);
+ 		video_unprepare_streaming(q);
+ 		video->stopped_for_sleep = true;
+ 		vb2_queue_error(q);

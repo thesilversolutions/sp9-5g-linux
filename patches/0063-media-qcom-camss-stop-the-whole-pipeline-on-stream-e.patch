@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 23:45:19 +0000
+Subject: [PATCH] media: qcom: camss: stop the whole pipeline on stream errors
+
+When a subdev fails to start, video_start_streaming() returns without
+stopping the subdevs it already started, so the VFE write master stays
+enabled on a pipeline that is then powered down. When a subdev fails to
+stop, video_stop_streaming() returns at once: the subdevs behind it,
+including the sensor, keep running, the media pipeline stays started and
+the buffers are never returned to vb2.
+
+Stop the already started subdevs in the first case and continue with the
+rest of the pipeline in the second.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ .../media/platform/qcom/camss/camss-video.c   | 34 +++++++++++++++----
+ 1 file changed, 28 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-video.c b/drivers/media/platform/qcom/camss/camss-video.c
+index c6a08abc7..b14fed4f6 100644
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -281,6 +281,7 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
+ 	struct media_entity *entity;
+ 	struct media_pad *pad;
+ 	struct v4l2_subdev *subdev;
++	struct v4l2_subdev *failed = NULL;
+ 	int ret;
+ 
+ 	ret = video_device_pipeline_alloc_start(vdev);
+@@ -307,12 +308,30 @@ static int video_start_streaming(struct vb2_queue *q, unsigned int count)
+ 		subdev = media_entity_to_v4l2_subdev(entity);
+ 
+ 		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
+-		if (ret < 0 && ret != -ENOIOCTLCMD)
+-			goto error;
++		if (ret < 0 && ret != -ENOIOCTLCMD) {
++			failed = subdev;
++			goto error_stop;
++		}
+ 	}
+ 
+ 	return 0;
+ 
++error_stop:
++	/* Stop the subdevs that were started before the one that failed */
++	entity = &vdev->entity;
++	while (1) {
++		pad = media_pad_remote_pad_first(&entity->pads[0]);
++		if (!pad || !is_media_entity_v4l2_subdev(pad->entity))
++			break;
++
++		entity = pad->entity;
++		subdev = media_entity_to_v4l2_subdev(entity);
++		if (subdev == failed)
++			break;
++
++		v4l2_subdev_call(subdev, video, s_stream, 0);
++	}
++
+ error:
+ 	video_device_pipeline_stop(vdev);
+ 
+@@ -352,10 +371,13 @@ static void video_stop_streaming(struct vb2_queue *q)
+ 
+ 		ret = v4l2_subdev_call(subdev, video, s_stream, 0);
+ 
+-		if (ret) {
+-			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
+-			return;
+-		}
++		/*
++		 * Keep going: the rest of the pipeline must be stopped and the
++		 * buffers returned to vb2 even if one subdev reports an error.
++		 */
++		if (ret && ret != -ENOIOCTLCMD)
++			dev_err(video->camss->dev, "Failed to stop %s: %d\n",
++				subdev->name, ret);
+ 	}
+ 
+ 	video_device_pipeline_stop(vdev);

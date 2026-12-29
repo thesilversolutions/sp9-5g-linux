@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 23:45:19 +0000
+Subject: [PATCH] media: i2c: ov5693: power the sensor off in system suspend
+
+The driver only has runtime PM callbacks and a 1 s autosuspend delay.
+When a stream is stopped less than a second before system suspend, for
+example by the bridge driver's own suspend handling, the PM core cancels
+the pending autosuspend and the sensor stays powered, with its clock and
+supplies enabled, for the whole sleep.
+
+Use pm_runtime_force_suspend()/pm_runtime_force_resume() for system
+sleep, as ov13858 does.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/media/i2c/ov5693.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/media/i2c/ov5693.c b/drivers/media/i2c/ov5693.c
+index 8342bc05e..36b7a4789 100644
+--- a/drivers/media/i2c/ov5693.c
++++ b/drivers/media/i2c/ov5693.c
+@@ -1427,6 +1427,7 @@ static void ov5693_remove(struct i2c_client *client)
+ }
+ 
+ static const struct dev_pm_ops ov5693_pm_ops = {
++	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
+ 	SET_RUNTIME_PM_OPS(ov5693_sensor_suspend, ov5693_sensor_resume, NULL)
+ };
+ 

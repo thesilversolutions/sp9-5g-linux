@@ -1,6 +1,6 @@
 # Kernel patch series
 
-61 patches on Linux **v7.3**, grouped by topic. With them, v7.3 runs the Surface Pro 9 5G (SC8280XP, codename
+65 patches on Linux **v7.3**, grouped by topic. With them, v7.3 runs the Surface Pro 9 5G (SC8280XP, codename
 "arcata"): touch and pen, speakers and microphones, cameras (with the camera indicator LEDs and rear
 autofocus), video decode, and deep sleep. `series` lists the order.
 
@@ -24,9 +24,9 @@ and compares the result with the recorded tree:
 - **Base:** the v7.3 release tarball tree `f15369adcdc94462de719fb411f04195ef8a9cac`. The git tag v7.3
   (`c03c1a145`, tree `30fd2ef8...`) differs from it by one file, `Documentation/.renames.txt`, which the tarball
   leaves out. The script handles both.
-- **Result:** tree `9012c288c93a40a1e67323e6e3ce134fe24da74f`.
+- **Result:** tree `34b8778f2ff4f709716fa40f06fb96e9b0c8cc82`.
 
-This tree is the kernel the test tablet runs daily (tree `ed9f699e3786d6983213c83115905d545dfa3f10`), with two
+This tree is the kernel the test tablet runs daily (arcata77, tree `5e22d67b793c`), with two
 intended differences, both in the device tree: in patch 0001 the Bluetooth address is an all-zero placeholder
 instead of one tablet's real address (see "Bluetooth address" below), and in patch 0049 three comment lines of the
 rear focus motor node no longer carry bring-up dates. Nothing else differs.
@@ -44,6 +44,7 @@ rear focus motor node no longer carry bring-up dates. Nothing else differs.
 | USB | 0050 | dwc3 tells xhci-plat that the core was reset on resume (the top USB-C port works after sleep), except on a controller whose reinit failed (the bottom port after a sleep: no forced reset, so later sleeps are not disturbed) |
 | video | 0051-0052 | iris: a stuck core no longer blocks system suspend; iris enabled in the DT |
 | sleep / power | 0053-0061 | Ulf Hansson's CPU PM domain series (5, from linux-next, not changed here); interconnect keepalive for PCI0/SN4 (fixes a reset on wake from s2idle); genpd drops performance states in system suspend; Surface aggregator EC sleep notifications selectable (default 29); DT: vreg_l9d always on, CDSP off |
+| cameras across sleep | 0062-0065 | camss: forget the VFE output buffers once returned (no double completion), stop the whole pipeline when a subdev fails to start or stop, only stop a stream at system suspend if it was started; ov5693: power the sensor off in system suspend. With them the front and rear cameras stream again after a lid sleep |
 
 ## Patches
 
@@ -116,6 +117,10 @@ lines differ from the originals.
 | 0059 | pmdomain: core: drop device performance states across system suspend | ours |
 | 0060 | platform/surface: aggregator: make the system-suspend EC notifications selectable | ours |
 | 0061 | arm64: dts: qcom: sc8280xp-microsoft-arcata: sleep fixes (vreg_l9d, CDSP) | ours |
+| 0062 | media: qcom: camss: forget the VFE output buffers once they are returned | ours |
+| 0063 | media: qcom: camss: stop the whole pipeline on stream errors | ours |
+| 0064 | media: qcom: camss: only stop a started stream at system suspend | ours |
+| 0065 | media: i2c: ov5693: power the sensor off in system suspend | ours |
 
 Our patches carry `Assisted-by: Claude (Anthropic)` and a `Signed-off-by:` line (Developer Certificate of Origin).
 
