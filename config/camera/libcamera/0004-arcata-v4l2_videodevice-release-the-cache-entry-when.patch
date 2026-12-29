@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 00:51:01 +0000
+Subject: [PATCH] arcata: v4l2_videodevice: release the cache entry when
+ queueing fails
+
+queueToDevice() takes a cache entry before VIDIOC_QBUF and keeps it if the
+ioctl fails. The entry is then in use without being in queuedBuffers_, and
+streamOff() hits ASSERT(cache_->isEmpty()), which aborts the process.
+
+Seen when the kernel stops a running stream for system suspend: the next
+QBUF returns -EIO and WirePlumber aborts when the camera is stopped.
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ src/libcamera/v4l2_videodevice.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/libcamera/v4l2_videodevice.cpp b/src/libcamera/v4l2_videodevice.cpp
+index 474d240..f062a4d 100644
+--- a/src/libcamera/v4l2_videodevice.cpp
++++ b/src/libcamera/v4l2_videodevice.cpp
+@@ -1922,6 +1922,10 @@ int V4L2VideoDevice::queueToDevice(FrameBuffer *buffer)
+ 		return ret;
+ 
+ 	buf.index = ret;
++
++	/* Give the cache entry back if the buffer doesn't reach the device. */
++	utils::scope_exit cacheGuard([&, index = buf.index] { cache_->put(index); });
++
+ 	buf.type = bufferType_;
+ 	buf.memory = memoryType_;
+ 	buf.field = V4L2_FIELD_NONE;
+@@ -2042,6 +2046,7 @@ int V4L2VideoDevice::queueToDevice(FrameBuffer *buffer)
+ 	}
+ 
+ 	queuedBuffers_[buf.index] = buffer;
++	cacheGuard.release();
+ 
+ 	return 0;
+ }

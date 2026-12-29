@@ -18,9 +18,10 @@ Current issues, as seen on the test tablet. Most of them are being worked on; no
   `core reinit failed on resume (-110), not resetting the xHC from now on` once for the bottom port's controller
   (`a800000.usb`) and leaves it alone; later sleeps go through at the first attempt. If that line ever names the
   top port's controller (`a600000.usb`), please report it: the top port then needs a reboot to work after sleep.
-- **A camera app left open across a sleep can break all cameras until a reboot.** The kernel stops a running
-  camera at suspend, but an app (such as GNOME Camera) that restarts the stream right after the wake can leave the
-  camera pipeline stuck, and the sleep then also uses more power. Close camera apps before closing the lid.
+- **A camera app left open across a sleep:** patches 0062-0065 (and libcamera patch 0003) make the front and rear
+  cameras stream again after a lid sleep; tested on a few sleeps so far. Before them, an app that restarted the
+  stream right after the wake could leave all cameras stuck until a reboot. If that still happens, please report
+  it, and close camera apps before closing the lid in the meantime.
 - **Speakers went silent once while awake** (the audio link to the amplifiers did not come back from power saving).
   Restarting the audio services brought them back:
   `systemctl --user restart wireplumber pipewire pipewire-pulse`

@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 00:07:16 +0000
+Subject: [PATCH] arcata: simple pipeline: set the media links without trusting
+ the cached flags
+
+Another process (Howdy, on the IR camera) can switch the links of a shared
+CSIPHY between two sessions. The cached flags still say that our sensor is
+linked, so setupLinks() skipped it and STREAMON failed with -EPIPE.
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ src/libcamera/pipeline/simple/simple.cpp | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/src/libcamera/pipeline/simple/simple.cpp b/src/libcamera/pipeline/simple/simple.cpp
+index c3c6778..05487a7 100644
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -775,6 +775,10 @@ int SimpleCameraData::setupLinks()
+ 	 * need to process the link in the context of the sink entity, so
+ 	 * record the source link of the current entity as the sink link of the
+ 	 * next entity, and skip the first entity in the loop.
++	 *
++	 * Do not rely on the cached link flags: another process may have used
++	 * the media device and changed the links since they were read. Setting
++	 * a link to the state it already has is a no-op in the kernel.
+ 	 */
+ 	MediaLink *sinkLink = nullptr;
+ 
+@@ -798,8 +802,7 @@ int SimpleCameraData::setupLinks()
+ 				if (link == sinkLink)
+ 					continue;
+ 
+-				if ((link->flags() & MEDIA_LNK_FL_ENABLED) &&
+-				    !(link->flags() & MEDIA_LNK_FL_IMMUTABLE)) {
++				if (!(link->flags() & MEDIA_LNK_FL_IMMUTABLE)) {
+ 					ret = link->setEnabled(false);
+ 					if (ret < 0)
+ 						return ret;
+@@ -807,7 +810,7 @@ int SimpleCameraData::setupLinks()
+ 			}
+ 		}
+ 
+-		if (!(sinkLink->flags() & MEDIA_LNK_FL_ENABLED)) {
++		if (!(sinkLink->flags() & MEDIA_LNK_FL_IMMUTABLE)) {
+ 			ret = sinkLink->setEnabled(true);
+ 			if (ret < 0)
+ 				return ret;
