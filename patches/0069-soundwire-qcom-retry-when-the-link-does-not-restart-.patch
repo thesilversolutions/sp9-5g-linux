@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 18:55:43 -0600
+Subject: [PATCH] soundwire: qcom: retry when the link does not restart after a
+ clock stop
+
+When the link does not come up again after a clock stop,
+swrm_runtime_resume() only logs "link failed to connect" and returns 0.
+The controller then counts as active with a dead bus until its next
+runtime suspend, 3 seconds later at the earliest: every register access
+of the peripherals fails, and so does opening the stream again.
+
+Seen once on a Surface Pro 9 5G (SC8280XP), on the WSA883x speaker
+amplifiers: the sound server closed the device and opened it again after
+one second, still within that time, and then gave up on the speakers.
+
+Turn the clock off and start the link again, up to three times. If it
+still does not come up, return an error, so that the controller is
+suspended and the next attempt starts from the beginning. Leave the
+controller as a runtime suspend does: bus clash interrupt masked, wake
+interrupt enabled.
+
+Controllers that do not support clock stop take another path, which is
+not changed.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ drivers/soundwire/qcom.c | 102 ++++++++++++++++++++++++++-------------
+ 1 file changed, 69 insertions(+), 33 deletions(-)
+
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+index 55678a30c..4382f002d 100644
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -142,6 +142,7 @@
+ #define MAX_FIFO_RD_RETRY					3
+ #define SWR_OVERFLOW_RETRY_COUNT				30
+ #define SWRM_LINK_STATUS_RETRY_CNT				100
++#define SWRM_LINK_RESTART_TRIES					3
+ 
+ enum {
+ 	MASTER_ID_WSA = 1,
+@@ -1719,6 +1720,50 @@ static void qcom_swrm_remove(struct platform_device *pdev)
+ 	clk_disable_unprepare(ctrl->hclk);
+ }
+ 
++/* To be called with the clock on, before it is turned off */
++static void swrm_mask_clash_irq(struct qcom_swrm_ctrl *ctrl)
++{
++	ctrl->intr_mask &= ~SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET;
++	if (ctrl->version < SWRM_VERSION_2_0_0)
++		ctrl->reg_write(ctrl,
++				ctrl->reg_layout[SWRM_REG_INTERRUPT_MASK_ADDR],
++				ctrl->intr_mask);
++	ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CPU_EN],
++			ctrl->intr_mask);
++}
++
++/* Restart the bus clock after a clock stop, true if the link came up */
++static bool swrm_restart_link(struct qcom_swrm_ctrl *ctrl)
++{
++	reset_control_reset(ctrl->audio_cgcr);
++
++	if (ctrl->version == SWRM_VERSION_1_7_0) {
++		ctrl->reg_write(ctrl, SWRM_LINK_MANAGER_EE, SWRM_EE_CPU);
++		ctrl->reg_write(ctrl, SWRM_MCP_BUS_CTRL,
++				SWRM_MCP_BUS_CLK_START << SWRM_EE_CPU);
++	} else if (ctrl->version >= SWRM_VERSION_2_0_0) {
++		ctrl->reg_write(ctrl, SWRM_LINK_MANAGER_EE, SWRM_EE_CPU);
++		ctrl->reg_write(ctrl, SWRM_V2_0_CLK_CTRL,
++				SWRM_V2_0_CLK_CTRL_CLK_START);
++	} else {
++		ctrl->reg_write(ctrl, SWRM_MCP_BUS_CTRL, SWRM_MCP_BUS_CLK_START);
++	}
++	ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CLEAR],
++		SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET);
++
++	ctrl->intr_mask |= SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET;
++	if (ctrl->version < SWRM_VERSION_2_0_0)
++		ctrl->reg_write(ctrl,
++				ctrl->reg_layout[SWRM_REG_INTERRUPT_MASK_ADDR],
++				ctrl->intr_mask);
++	ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CPU_EN],
++			ctrl->intr_mask);
++
++	usleep_range(100, 105);
++
++	return swrm_wait_for_frame_gen_enabled(ctrl);
++}
++
+ static int __maybe_unused swrm_runtime_resume(struct device *dev)
+ {
+ 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
+@@ -1748,33 +1793,23 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
+ 		qcom_swrm_get_device_status(ctrl);
+ 		sdw_handle_slave_status(&ctrl->bus, ctrl->status);
+ 	} else {
+-		reset_control_reset(ctrl->audio_cgcr);
+-
+-		if (ctrl->version == SWRM_VERSION_1_7_0) {
+-			ctrl->reg_write(ctrl, SWRM_LINK_MANAGER_EE, SWRM_EE_CPU);
+-			ctrl->reg_write(ctrl, SWRM_MCP_BUS_CTRL,
+-					SWRM_MCP_BUS_CLK_START << SWRM_EE_CPU);
+-		} else if (ctrl->version >= SWRM_VERSION_2_0_0) {
+-			ctrl->reg_write(ctrl, SWRM_LINK_MANAGER_EE, SWRM_EE_CPU);
+-			ctrl->reg_write(ctrl, SWRM_V2_0_CLK_CTRL,
+-					SWRM_V2_0_CLK_CTRL_CLK_START);
+-		} else {
+-			ctrl->reg_write(ctrl, SWRM_MCP_BUS_CTRL, SWRM_MCP_BUS_CLK_START);
+-		}
+-		ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CLEAR],
+-			SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET);
++		int tries = SWRM_LINK_RESTART_TRIES;
+ 
+-		ctrl->intr_mask |= SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET;
+-		if (ctrl->version < SWRM_VERSION_2_0_0)
+-			ctrl->reg_write(ctrl,
+-					ctrl->reg_layout[SWRM_REG_INTERRUPT_MASK_ADDR],
+-					ctrl->intr_mask);
+-		ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CPU_EN],
+-				ctrl->intr_mask);
++		while (!swrm_restart_link(ctrl)) {
++			swrm_mask_clash_irq(ctrl);
++			clk_disable_unprepare(ctrl->hclk);
+ 
+-		usleep_range(100, 105);
+-		if (!swrm_wait_for_frame_gen_enabled(ctrl))
+-			dev_err(ctrl->dev, "link failed to connect\n");
++			if (!--tries) {
++				dev_err(ctrl->dev, "link failed to connect\n");
++				ret = -EIO;
++				goto err_wake_irq;
++			}
++
++			usleep_range(300, 305);
++			ret = clk_prepare_enable(ctrl->hclk);
++			if (ret)
++				goto err_wake_irq;
++		}
+ 
+ 		ret = sdw_bus_exit_clk_stop(&ctrl->bus);
+ 		if (ret < 0)
+@@ -1782,6 +1817,14 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
+ 	}
+ 
+ 	return 0;
++
++err_wake_irq:
++	if (ctrl->wake_irq > 0) {
++		if (irqd_irq_disabled(irq_get_irq_data(ctrl->wake_irq)))
++			enable_irq(ctrl->wake_irq);
++	}
++
++	return ret;
+ }
+ 
+ static int __maybe_unused swrm_runtime_suspend(struct device *dev)
+@@ -1791,14 +1834,7 @@ static int __maybe_unused swrm_runtime_suspend(struct device *dev)
+ 
+ 	swrm_wait_for_wr_fifo_done(ctrl);
+ 	if (!ctrl->clock_stop_not_supported) {
+-		/* Mask bus clash interrupt */
+-		ctrl->intr_mask &= ~SWRM_INTERRUPT_STATUS_MASTER_CLASH_DET;
+-		if (ctrl->version < SWRM_VERSION_2_0_0)
+-			ctrl->reg_write(ctrl,
+-					ctrl->reg_layout[SWRM_REG_INTERRUPT_MASK_ADDR],
+-					ctrl->intr_mask);
+-		ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CPU_EN],
+-				ctrl->intr_mask);
++		swrm_mask_clash_irq(ctrl);
+ 		/* Prepare slaves for clock stop */
+ 		ret = sdw_bus_prep_clk_stop(&ctrl->bus);
+ 		if (ret < 0 && ret != -ENODATA) {
+-- 
+2.55.0
+

@@ -13,7 +13,8 @@ GUARD=30	# seconds since the last resume before a new suspend may start
 NM_WAIT=20	# max seconds to wait for a NetworkManager connection attempt to settle
 RUN=/run/arcata-sleep
 LOG=/var/log/arcata-sleep/sleep.log
-BAT=/sys/class/power_supply/qcom-battmgr-bat/energy_now
+BATD=/sys/class/power_supply/qcom-battmgr-bat
+BAT=$BATD/energy_now
 QS=/sys/kernel/debug/qcom_stats
 mkdir -p $RUN /var/log/arcata-sleep
 now=$(date +%s)
@@ -23,6 +24,10 @@ cx_stats() {	# "<cxsd count> <cxsd accumulated 19.2 MHz ticks>" (0 0 if debugfs 
 	# every sleep and CX collapses normally with it; the rule is about the large summaries that blocked it.
 	awk '/^Count:/ { c = $2 } /^Accumulated Duration:/ { d = $3 } END { print c + 0, d + 0 }' $QS/cxsd 2>/dev/null ||
 		echo "0 0"
+}
+
+bat_vp() {	# "<voltage uV> <power uW> <energy_full uWh>": a check on energy_now that does not depend on its counting
+	echo "$(cat $BATD/voltage_now 2>/dev/null || echo 0) $(cat $BATD/power_now 2>/dev/null || echo 0) $(cat $BATD/energy_full 2>/dev/null || echo 0)"
 }
 
 pcm_open() {	# open ALSA PCMs at suspend time, e.g. "pcm0p=RUNNING pcm2c=PREPARED" ("none" if all closed):
@@ -117,6 +122,7 @@ pre)
 	# Overnights with many arch_timer wake-ups (2.5-10k/h vs <200/h) drew more and preceded slow wakes:
 	# which wakeup sources fired, and which CPUs took the timer interrupts (logged after resume)
 	wake_counts > $RUN/wake-pre; timer_cpus > $RUN/timer-pre
+	bat_vp > $RUN/vp-pre
 	echo "$(cat $BAT 2>/dev/null || echo 0) $(date +%s)" > $RUN/pre-energy
 	irq_totals > $RUN/irq-pre
 	cx_stats > $RUN/cx-pre
@@ -128,6 +134,8 @@ post)
 	[ -f $RUN/pre-energy ] || exit 0
 	read e0 t0 < $RUN/pre-energy
 	e1=$(cat $BAT 2>/dev/null || echo 0)
+	vp=$({ cat $RUN/vp-pre 2>/dev/null || echo 0 0 0; bat_vp; } | awk 'NR == 1 { v = $1; p = $2; f = $3; next }
+		{ printf "volts %.3f -> %.3f V at %.1f -> %.1f W, full %.2f -> %.2f Wh", v/1e6, $1/1e6, p/1e6, $2/1e6, f/1e6, $3/1e6 }')
 	dt=$((now - t0)); [ $dt -gt 0 ] || dt=1
 	IFS=';' read awake prev 2>/dev/null < $RUN/awake-pre; echo ${dt}s > $RUN/last-slept
 	used=$((e0 - e1))	# uWh
@@ -145,7 +153,7 @@ post)
 	c0=0; d0=0; [ -f $RUN/cx-pre ] && read c0 d0 < $RUN/cx-pre
 	set -- $(cx_stats)
 	cx="cx collapses $(($1 - c0)), cx off $((($2 - d0) / 19200000))s"
-	echo "$(date -Is) slept ${dt}s (after ${awake:-?} awake, previous sleep ${prev:-?}), $cx, energy ${e0} -> ${e1} uWh = $((used / 1000)) mWh, avg $((used * 3600 / dt / 1000)) mW; woke by irq $(wake_irq); $(lid_state); audio $(tr -d '\n' < $RUN/pcm-pre 2>/dev/null || echo ?); keys ${keys:-?}; failed attempts $fails; wakeup sources (events/wakeups) $wsrc; arch_timer per cpu $tcpu; battery $(awk '{printf "%.1f", $1/10}' $RUN/temp-pre 2>/dev/null || echo ?) -> $(awk '{printf "%.1f", $1/10}' /sys/class/power_supply/qcom-battmgr-bat/temp 2>/dev/null || echo ?) C; irqs: $top" >> $LOG
+	echo "$(date -Is) slept ${dt}s (after ${awake:-?} awake, previous sleep ${prev:-?}), $cx, energy ${e0} -> ${e1} uWh = $((used / 1000)) mWh, avg $((used * 3600 / dt / 1000)) mW; woke by irq $(wake_irq); $(lid_state); audio $(tr -d '\n' < $RUN/pcm-pre 2>/dev/null || echo ?); keys ${keys:-?}; failed attempts $fails; wakeup sources (events/wakeups) $wsrc; arch_timer per cpu $tcpu; battery $(awk '{printf "%.1f", $1/10}' $RUN/temp-pre 2>/dev/null || echo ?) -> $(awk '{printf "%.1f", $1/10}' /sys/class/power_supply/qcom-battmgr-bat/temp 2>/dev/null || echo ?) C; $vp; irqs: $top" >> $LOG
 	# logind re-checks the lid when its 30 s holdoff after resume ends: log a second look just before that
 	# (systemd-run: a plain background job would be killed with systemd-suspend.service)
 	# Resets <10 s after a good wake have lost this line (NUL run) and the whole resume
@@ -159,7 +167,7 @@ flushjournal)	# post-resume only (never in pre: debugfs/extra work there blocked
 	i=0; while [ $i -lt 20 ]; do journalctl --sync 2>/dev/null; sleep 1; i=$((i + 1)); done
 	;;
 lidcheck)
-	echo "$(date -Is) +25s after resume: $(lid_state)" >> $LOG
+	echo "$(date -Is) +25s after resume: $(lid_state); $(bat_vp | awk '{ printf "%.3f V at %.1f W", $1/1e6, $2/1e6 }')" >> $LOG
 	;;
 netcheck)	# 1.8: when is the network back after a resume, and which connections were left on vanished addresses then
 	t0=$(cat $RUN/last-resume 2>/dev/null || date +%s); i=0

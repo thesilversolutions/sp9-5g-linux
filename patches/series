@@ -70,3 +70,4 @@
 0066-phy-qcom-qmp-combo-do-not-disable-the-pipe-clock-twi.patch
 0067-arm64-dts-qcom-sc8280xp-microsoft-arcata-fix-the-USB.patch
 0068-arm64-dts-qcom-sc8280xp-microsoft-arcata-fix-the-USB.patch
+0069-soundwire-qcom-retry-when-the-link-does-not-restart-.patch

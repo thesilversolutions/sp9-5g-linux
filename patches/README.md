@@ -1,6 +1,6 @@
 # Kernel patch series
 
-68 patches on Linux **v7.3**, grouped by topic. With them, v7.3 runs the Surface Pro 9 5G (SC8280XP, codename
+69 patches on Linux **v7.3**, grouped by topic. With them, v7.3 runs the Surface Pro 9 5G (SC8280XP, codename
 "arcata"): touch and pen, speakers and microphones, cameras (with the camera indicator LEDs and rear
 autofocus), video decode, and deep sleep. `series` lists the order.
 
@@ -24,9 +24,9 @@ and compares the result with the recorded tree:
 - **Base:** the v7.3 release tarball tree `f15369adcdc94462de719fb411f04195ef8a9cac`. The git tag v7.3
   (`c03c1a145`, tree `30fd2ef8...`) differs from it by one file, `Documentation/.renames.txt`, which the tarball
   leaves out. The script handles both.
-- **Result:** tree `b1d731b45362417b4d14e0e59766f33ef288da50`.
+- **Result:** tree `67847393ddf4508231d431c579f0631150b23304`.
 
-This tree is the test tablet's daily kernel (arcata80), with two
+This tree is the test tablet's daily kernel (arcata82), with two
 intended differences, both in the device tree: in patch 0001 the Bluetooth address is an all-zero placeholder
 instead of one tablet's real address (see "Bluetooth address" below), and in patch 0049 three comment lines of the
 rear focus motor node no longer carry bring-up dates. Nothing else differs.
@@ -44,6 +44,7 @@ rear focus motor node no longer carry bring-up dates. Nothing else differs.
 | USB | 0050 | dwc3 tells xhci-plat that the core was reset on resume (the top USB-C port works after sleep), except on a controller whose reinit failed (the bottom port after a sleep: no forced reset, so later sleeps are not disturbed) |
 | USB PHY | 0066 | qmp-combo: the USB power-on error path no longer disables the pipe clock that qmp_combo_com_init() owns (double disable, or the clock switched off under a live DP PHY) |
 | USB DT | 0067-0068 | the bottom USB-C port's QMP PHY gets vreg_l6b as its vdda-phy supply (listed for USB1 in the ACPI tables; before, the rail was off whenever the display was, so the port died after every sleep); the same correction for the top port's QMP PHY (vreg_l6d, as listed for USB0; it worked before only because the PCIe PHYs keep that rail on) |
+| speakers | 0069 | soundwire-qcom: when the link to the speaker amplifiers does not come up again after a clock stop, it is restarted (up to three times) instead of being reported as working; before, opening the speakers again right after that failed and the sound server gave up on them (seen once) |
 | video | 0051-0052 | iris: a stuck core no longer blocks system suspend; iris enabled in the DT |
 | sleep / power | 0053-0061 | Ulf Hansson's CPU PM domain series (5, from linux-next, not changed here); interconnect keepalive for PCI0/SN4 (fixes a reset on wake from s2idle); genpd drops performance states in system suspend; Surface aggregator EC sleep notifications selectable (default 29); DT: vreg_l9d always on, CDSP off |
 | cameras across sleep | 0062-0065 | camss: forget the VFE output buffers once returned (no double completion), stop the whole pipeline when a subdev fails to start or stop, only stop a stream at system suspend if it was started; ov5693: power the sensor off in system suspend. With them the front and rear cameras stream again after a lid sleep |
@@ -126,6 +127,7 @@ lines differ from the originals.
 | 0066 | phy: qcom: qmp-combo: do not disable the pipe clock twice | ours |
 | 0067 | arm64: dts: qcom: sc8280xp-microsoft-arcata: fix the USB1 QMP PHY supply | ours |
 | 0068 | arm64: dts: qcom: sc8280xp-microsoft-arcata: fix the USB0 QMP PHY supply | ours |
+| 0069 | soundwire: qcom: retry when the link does not restart after a clock stop | ours |
 
 Our patches carry `Assisted-by: Claude (Anthropic)` and a `Signed-off-by:` line (Developer Certificate of Origin).
 
