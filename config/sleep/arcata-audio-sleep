@@ -15,6 +15,13 @@ pcm_open() {	# same format as the sleep hook: "pcm1p=RUNNING pcm2c=PREPARED" or 
 		END { if (!n) printf "none" }' /proc/asound/card*/pcm*/sub*/status 2>/dev/null
 }
 
+audio_active() {	# is a codec or SoundWire master of the sound card still powered? (runtime PM; all are suspended when idle)
+	for d in /sys/bus/platform/devices/*.codec /sys/bus/platform/devices/*.soundwire; do
+		[ "$(cat "$d/power/runtime_status" 2>/dev/null)" = active ] && return 0
+	done
+	return 1
+}
+
 pw_as() {	# pw_as <uid> <pw-cli args...> (timeout: never stall a suspend)
 	u=$1; shift
 	timeout 3 runuser -u "$(id -nu "$u")" -- env XDG_RUNTIME_DIR=/run/user/$u pw-cli "$@" 2>/dev/null
@@ -26,7 +33,16 @@ off)
 	[ -s $RUN/audio-off ] && "$0" restore
 	: > $RUN/audio-off; rm -f $RUN/audio-note
 	before=$(pcm_open)
-	[ "$before" = none ] && exit 0
+	if [ "$before" = none ]; then
+		# No PCM is open, but one may have closed just now: PipeWire closes it ~5 s after the end of a sound (for example
+		# a USB unplug event sound) and the codecs stay powered ~4 s longer. A suspend in that window had no CX collapse.
+		audio_active || exit 0
+		i=0; while [ $i -lt 60 ] && audio_active; do sleep 0.1; i=$((i + 1)); done
+		sleep 1
+		echo "just closed, waited $((i / 10 + 1)) s," > $RUN/audio-note
+		echo "arcata-audio-sleep: audio path was still powered, waited $((i / 10 + 1)) s"
+		exit 0
+	fi
 	for sock in /run/user/*/pipewire-0; do
 		[ -S "$sock" ] || continue
 		uid=$(basename "$(dirname "$sock")")

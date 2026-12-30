@@ -14,7 +14,7 @@ set -euo pipefail
 K=${1:?usage: $0 KERNEL_GIT_DIR [BRANCH]}; BRANCH=${2:-}
 R=$(cd "$(dirname "$0")" && pwd)
 BASE_TREE=f15369adcdc94462de719fb411f04195ef8a9cac   # v7.3 release tarball tree
-WANT=722fabb624433156137dbfd7a7838fd24cd59007        # this series (the daily kernel arcata79 adds one held-back DT patch, see patches/README.md)
+WANT=8a6dcecc93ec51c6bc545dcc73ecaabb40925e42        # this series = the daily kernel arcata79, see patches/README.md
 
 if git -C "$K" rev-parse -q --verify 'v7.3^{commit}' >/dev/null; then BASE=$(git -C "$K" rev-parse 'v7.3^{commit}')
 else BASE=$(git -C "$K" log --all --format=%H --grep='^v7.3$' -1); fi
