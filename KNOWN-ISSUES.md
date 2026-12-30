@@ -5,7 +5,8 @@ Current issues, as seen on the test tablet. Most of them are being worked on; no
 ## Stability
 
 - **Occasional reset (or, rarely, a hang) around sleep.** The tablet has sometimes restarted while going to sleep or shortly after
-  waking up (a few times over several weeks of daily use). The cause is not known yet. No crash log survives:
+  waking up (a few times over several weeks of daily use, none in about 160 sleeps since mid-December 2026). The
+  cause is not known yet. No crash log survives:
   the firmware clears memory on the restart. Save your work before closing the lid.
   Rarely the tablet does not wake at all: the screen stays dark and nothing restarts; hold Power to switch it off.
   This was seen once, on a stick boot that had touch-controller timeouts (`spi_hid ... -110` in `dmesg`) earlier in
@@ -26,9 +27,10 @@ Current issues, as seen on the test tablet. Most of them are being worked on; no
 
 ## Sleep and battery
 
-- Asleep overnight, Linux uses about 160-250 mW. Windows uses about 170 mW with Wi-Fi on and the Type Cover attached,
-  and about 90 mW in airplane mode with the cover detached. Linux stays near 190 mW there: it does not reach that
-  lowest floor yet.
+- Asleep overnight, Linux typically uses about 90-125 mW (Wi-Fi on, Type Cover attached). Windows uses about 170 mW
+  that way, and about 90 mW in airplane mode with the cover detached. Some nights still read higher (about
+  170-280 mW) with nothing in the logs to explain them; part of that may be the battery gauge, which updates in
+  batches. Reports with the kernel log and `/var/log/arcata-sleep/sleep.log` are welcome.
 - An open audio stream (a browser tab playing, an open Sound settings page) would keep the audio DSP awake. The
   image closes open streams before sleep (`arcata-audio-sleep`), which adds about 6 seconds to going to sleep when
   something was playing.

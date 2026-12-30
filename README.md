@@ -37,16 +37,18 @@ Tested on one tablet, daily use, as of December 2026.
 | Battery and charging | works | needs the ADSP firmware from Windows; no charge limit from Linux |
 | Top USB-C port | works | also after sleep |
 | Bottom USB-C port | works | also after sleep (patch 0067, since the end of December 2026) |
-| Deep sleep (s2idle) | works | about 160-250 mW asleep overnight, close to Windows in normal use (see below) |
-| Occasional reset (rarely a hang) around sleep | under investigation | the tablet has sometimes restarted while going to sleep or waking up; once it did not wake at all |
+| Deep sleep (s2idle) | works | typically about 90-125 mW asleep overnight, below Windows in normal use (see below) |
+| Occasional reset (rarely a hang) around sleep | rare, watching | earlier the tablet sometimes restarted while going to sleep or waking up; none in about 160 sleeps since mid-December 2026 |
 | 5G modem | off by default | the driver blocks deep sleep; can be turned on (KNOWN-ISSUES.md); not tested with a working SIM |
 | Hardware camera ISP | not used | the cameras use software processing |
 | Secure Boot | must be off | the kernel is not signed |
 
-**Sleep numbers.** Full nights with Wi-Fi on and the Type Cover attached (normal use): Linux 156-265 mW,
-typically about 180-250 mW; Windows on the same tablet about 170 mW. With airplane mode on and the cover detached,
-Windows reaches about 90 mW, while Linux stays near 190 mW: Linux does not reach that lowest floor yet. All numbers
-are from the battery gauge (10 mWh steps), so sleeps shorter than about an hour are noisy.
+**Sleep numbers.** Full nights with Wi-Fi on and the Type Cover attached (normal use): Linux typically about
+90-125 mW (recent nights 86-122 mW, deep power state for over 99 % of the night); Windows on the same tablet about
+170 mW, and about 90 mW at best in airplane mode with the cover detached. So Linux now sleeps below Windows' normal
+use and close to its lowest floor. Some nights still read higher (about 170-280 mW); the cause is being looked at,
+and part of it may be the battery gauge. All numbers are from the battery gauge (10 mWh steps), so sleeps shorter
+than about an hour are noisy.
 
 ## Read this first
 
