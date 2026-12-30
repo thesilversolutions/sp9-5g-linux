@@ -7,7 +7,7 @@ Microsoft SQ3 chip (Qualcomm Snapdragon 8cx Gen 3, SC8280XP; codename "arcata").
 project.
 
 This repository has:
-- `patches/`: 66 kernel patches on Linux v7.3 (touch and pen, audio, cameras, sleep, ...). See `patches/README.md`.
+- `patches/`: 68 kernel patches on Linux v7.3 (touch and pen, audio, cameras, sleep, ...). See `patches/README.md`.
 - `scripts/`: the scripts that build a bootable USB stick image and a dual-boot kit for the internal disk.
 - `config/`: the kernel config and the system configuration the image installs.
 - `tools/`, `extras/`: helper tools, and optional extras that are off by default (`extras/README.md`).
@@ -36,7 +36,7 @@ Tested on one tablet, daily use, as of December 2026.
 | Hardware video decoding | partly | works in GStreamer players; Firefox falls back to software decoding |
 | Battery and charging | works | needs the ADSP firmware from Windows; no charge limit from Linux |
 | Top USB-C port | works | also after sleep |
-| Bottom USB-C port | partly | stops working after the first sleep of each boot, until the next reboot (it no longer disturbs later sleeps) |
+| Bottom USB-C port | works | also after sleep (patch 0067, since the end of December 2026) |
 | Deep sleep (s2idle) | works | about 160-250 mW asleep overnight, close to Windows in normal use (see below) |
 | Occasional reset (rarely a hang) around sleep | under investigation | the tablet has sometimes restarted while going to sleep or waking up; once it did not wake at all |
 | 5G modem | off by default | the driver blocks deep sleep; can be turned on (KNOWN-ISSUES.md); not tested with a working SIM |

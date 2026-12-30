@@ -10,15 +10,12 @@ Current issues, as seen on the test tablet. Most of them are being worked on; no
   Rarely the tablet does not wake at all: the screen stays dark and nothing restarts; hold Power to switch it off.
   This was seen once, on a stick boot that had touch-controller timeouts (`spi_hid ... -110` in `dmesg`) earlier in
   the same boot. Still under investigation.
-- **Bottom USB-C port stops working after the first sleep** of each boot, until the next reboot. A fix (the port's
-  PHY supply in the device tree) works on the test tablet and is being checked before it goes into the series. Use the top port
-  for devices you need after a sleep. The cause is the port's USB PHY, which does not lock again after the sleep
-  (`phy initialization timed-out` in the kernel log); that is not fixed in this series yet. What is fixed: the kernel no longer tries
-  to reset the dead port's controller on later wakes. That reset never finished, and it made every later suspend
-  fail once and retry (about a second; one of the resets above happened on that path). Now the kernel logs
-  `core reinit failed on resume (-110), not resetting the xHC from now on` once for the bottom port's controller
-  (`a800000.usb`) and leaves it alone; later sleeps go through at the first attempt. If that line ever names the
-  top port's controller (`a600000.usb`), please report it: the top port then needs a reboot to work after sleep.
+- **Bottom USB-C port after sleep: fixed by patch 0067** (its PHY now has the supply the ACPI tables list). If the
+  kernel log shows `phy initialization timed-out` or `core reinit failed on resume (-110)` for `a800000.usb` after a
+  sleep, please report it with your kernel version.
+- **A sound that ends a few seconds before the lid closes** used to cost that sleep's deep power state (the audio
+  path stays powered ~10 s after a sound). `arcata-audio-sleep` now waits for it to power down first (up to ~7 s).
+  Reinstall `config/sleep` on a running system to get it.
 - **A camera app left open across a sleep:** patches 0062-0065 (and libcamera patch 0003) make the front and rear
   cameras stream again after a lid sleep; tested on a few sleeps so far. Before them, an app that restarted the
   stream right after the wake could leave all cameras stuck until a reboot. If that still happens, please report

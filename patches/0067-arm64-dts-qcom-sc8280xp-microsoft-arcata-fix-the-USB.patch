@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 02:07:01 +0000
+Subject: [PATCH] arm64: dts: qcom: sc8280xp-microsoft-arcata: fix the USB1 QMP
+ PHY supply
+
+The second USB-C port is dead after every system suspend: its QMP PHY
+does not start again ("phy initialization timed-out"). The same happens
+without a suspend when the controller is bound while the internal
+display is off, and it works again when the display is on.
+
+The display's eDP PHY is the only user of vreg_l6b (0.88 V), so that
+rail is off whenever the display is. The ACPI tables list LDO6_B among
+the resources of USB1, next to LDO3_B, LDO4_B and LDO13_C, but nothing
+in the USB1 nodes refers to it.
+
+Use vreg_l6b as the vdda-phy supply of the QMP PHY. vreg_l4b (0.912 V)
+stays on with the port through the high-speed PHY, its other user.
+
+Assisted-by: Claude (Anthropic)
+Signed-off-by: Sterling Parker <369670139+thesilversolutions@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+index f3cdb7f77..a70a01df6 100644
+--- a/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-microsoft-arcata.dts
+@@ -1065,7 +1065,7 @@ &usb_1_hsphy {
+ };
+ 
+ &usb_1_qmpphy {
+-	vdda-phy-supply = <&vreg_l4b>;
++	vdda-phy-supply = <&vreg_l6b>;
+ 	vdda-pll-supply = <&vreg_l3b>;
+ 
+ 	mode-switch;
