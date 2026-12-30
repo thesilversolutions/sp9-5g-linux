@@ -69,3 +69,4 @@
 0065-media-i2c-ov5693-power-the-sensor-off-in-system-susp.patch
 0066-phy-qcom-qmp-combo-do-not-disable-the-pipe-clock-twi.patch
 0067-arm64-dts-qcom-sc8280xp-microsoft-arcata-fix-the-USB.patch
+0068-arm64-dts-qcom-sc8280xp-microsoft-arcata-fix-the-USB.patch
